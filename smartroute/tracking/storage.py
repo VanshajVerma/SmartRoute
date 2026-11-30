@@ -1,5 +1,6 @@
 """SQLite persistence for request records."""
 
+import json
 import sqlite3
 from contextlib import closing
 from datetime import datetime
@@ -50,6 +51,19 @@ class SQLiteStorage:
                 )
                 """
             )
+            columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(request_records)")
+            }
+            for name, definition in (
+                ("attempts_json", "TEXT NOT NULL DEFAULT '[]'"),
+                ("total_estimated_cost", "REAL"),
+                ("total_usage_based_cost", "REAL"),
+                ("validation_status", "TEXT"),
+            ):
+                if name not in columns:
+                    conn.execute(
+                        f"ALTER TABLE request_records ADD COLUMN {name} {definition}"
+                    )
 
     def record(self, record: RequestRecord) -> None:
         """Insert a validated record; duplicate request IDs raise IntegrityError."""
@@ -58,6 +72,7 @@ class SQLiteStorage:
         validated = RequestRecord.model_validate(record.model_dump())
         data = validated.model_dump()
         data["timestamp"] = validated.timestamp.isoformat(timespec="microseconds")
+        data["attempts_json"] = json.dumps(data.pop("attempts"))
         with closing(sqlite3.connect(self.path)) as conn, conn:
             conn.execute(
                 """
@@ -66,13 +81,15 @@ class SQLiteStorage:
                     complexity_tier, selected_model, provider, strategy,
                     estimated_cost, usage_based_cost, actual_cost, simulated_cost,
                     input_tokens, output_tokens, latency_ms, success,
-                    fallback_count, error_type, prompt
+                    fallback_count, error_type, prompt, attempts_json,
+                    total_estimated_cost, total_usage_based_cost, validation_status
                 ) VALUES (
                     :request_id, :timestamp, :task_type, :complexity_score,
                     :complexity_tier, :selected_model, :provider, :strategy,
                     :estimated_cost, :usage_based_cost, :actual_cost, :simulated_cost,
                     :input_tokens, :output_tokens, :latency_ms, :success,
-                    :fallback_count, :error_type, :prompt
+                    :fallback_count, :error_type, :prompt, :attempts_json,
+                    :total_estimated_cost, :total_usage_based_cost, :validation_status
                 )
                 """,
                 data,
@@ -88,6 +105,7 @@ class SQLiteStorage:
         records: list[RequestRecord] = []
         for row in rows:
             data = dict(row)
+            data["attempts"] = json.loads(data.pop("attempts_json"))
             if data["success"] not in (0, 1):
                 raise ValueError("Invalid stored success value")
             data["success"] = bool(data["success"])

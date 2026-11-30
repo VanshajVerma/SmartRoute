@@ -53,6 +53,10 @@ response = router.completion([{"role": "user", "content": "Hello"}])
 print(response.content, response.routing.reason, response.usage.estimated_cost)
 ```
 
+For requests with multiple attempts, `response.usage` describes the selected
+response; `response.aggregate_usage` and `response.attempts` describe the
+whole request. Unknown usage remains unknown rather than being treated as zero.
+
 For OpenAI, declare an `openai` provider with an `api_key_env` containing the
 environment-variable name and provide model metadata and current prices; never
 put the key itself in YAML. Ollama uses an OpenAI-compatible local endpoint.
@@ -102,5 +106,9 @@ file; see [`.env.example`](.env.example). No API keys are needed for the checks.
 The package separates request analysis, complexity scoring, model metadata,
 selection, configuration, provider execution, and usage tracking. SmartBench
 reuses the core routing and registry components.
+
+See the [architecture](docs/architecture.md),
+[configuration](docs/configuration.md), and
+[routing strategies](docs/routing-strategies.md) documentation.
 
 The project is licensed under the [MIT License](LICENSE).

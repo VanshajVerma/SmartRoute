@@ -32,6 +32,19 @@ class StrategyResult(BaseModel):
     comparison: ComparisonMetrics
 
 
+class HistoricalSnapshot(BaseModel):
+    """Explicit task/provider/version evaluator summary, never fetched implicitly."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    task_type: str = Field(min_length=1)
+    provider: str = Field(min_length=1)
+    model_id: str = Field(min_length=1)
+    mean_quality: float = Field(ge=0, le=1, allow_inf_nan=False)
+    sample_count: int = Field(ge=1)
+    methods: tuple[str, ...] = Field(min_length=1)
+
+
 class BenchmarkReport(BaseModel):
     """Self-contained provenance and results, excluding prompt and response text."""
 
@@ -48,6 +61,10 @@ class BenchmarkReport(BaseModel):
     models: list[ModelMetadata]
     evaluation_settings: dict[str, str] = Field(default_factory=dict)
     quality_history: list[HistoricalQuality]
+    advanced_history: list[HistoricalSnapshot] = Field(default_factory=list)
+    advanced_objective: Literal["cost", "balanced", "quality", "latency"] = "balanced"
+    advanced_weights: dict[str, float] = Field(default_factory=dict)
+    advanced_history_enabled: bool = False
     observations: list[ReplayObservation]
     assumptions: list[str]
     results: list[StrategyResult]
@@ -72,6 +89,9 @@ def run_benchmark(
     seed: int = 0,
     baseline: Strategy = "always_cheap",
     evaluation_settings: dict[str, str] | None = None,
+    advanced_objective: Literal["cost", "balanced", "quality", "latency"] = "balanced",
+    advanced_weights: dict[str, float] | None = None,
+    advanced_history: Sequence[HistoricalSnapshot] | None = None,
 ) -> BenchmarkReport:
     """Compare strategies without provider calls. Replay inputs must match this run.
 
@@ -103,6 +123,25 @@ def run_benchmark(
     complexity = ComplexityConfig.model_validate(
         (complexity_config or ComplexityConfig()).model_dump()
     )
+    from smartroute.config.schemas import RouterSettings
+
+    policy = RouterSettings(
+        objective=advanced_objective,
+        weights=advanced_weights
+        if advanced_weights is not None
+        else {"quality": 1.0, "cost": 1.0, "latency": 1.0},
+    )
+    advanced = {}
+    identities = {(m.provider, m.model_id) for m in registry.models}
+    for raw_snapshot in advanced_history or ():
+        snapshot = HistoricalSnapshot.model_validate(raw_snapshot.model_dump())
+        history_key = (snapshot.task_type, snapshot.provider, snapshot.model_id)
+        if (
+            snapshot.provider,
+            snapshot.model_id,
+        ) not in identities or history_key in advanced:
+            raise ValueError("invalid or duplicate advanced history identity")
+        advanced[history_key] = snapshot
     ids = {item.id for item in dataset.items}
     model_names = {model.name for model in registry.models}
     observed: dict[tuple[str, str], ReplayObservation] = {}
@@ -158,6 +197,17 @@ def run_benchmark(
                 rng=rng,
                 history=history,
                 observations=row_observations,
+                advanced_objective=policy.objective,
+                advanced_weights=policy.weights,
+                advanced_history=(
+                    {
+                        (provider, model_id): summary
+                        for (task, provider, model_id), summary in advanced.items()
+                        if task == analysis.task_type
+                    }
+                    if advanced_history is not None
+                    else None
+                ),
             )
             model = registry.get(name) if name is not None else None
             selected_obs = row_observations.get(name) if name is not None else None
@@ -221,6 +271,13 @@ def run_benchmark(
         quality_history=sorted(
             history.values(), key=lambda item: (item.task_type, item.model)
         ),
+        advanced_history=sorted(
+            advanced.values(),
+            key=lambda item: (item.task_type, item.provider, item.model_id),
+        ),
+        advanced_objective=policy.objective,
+        advanced_weights=policy.weights,
+        advanced_history_enabled=advanced_history is not None,
         observations=sorted(
             observed.values(), key=lambda item: (item.prompt_id, item.model)
         ),
@@ -230,6 +287,8 @@ def run_benchmark(
             "Costs labeled simulated use estimated input and output tokens "
             "and the pricing snapshot; not actual charges.",
             "Simulation does not measure quality, success, or latency.",
+            "Advanced history is evaluator-derived; mixed-method means are "
+            "assumptions, not ground truth.",
             "Replay values are supplied observations, not live measurements "
             "in this run; missing values remain unknown.",
             "Replay requires equivalent request and evaluation conditions; "

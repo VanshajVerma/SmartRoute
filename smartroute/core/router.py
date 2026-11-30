@@ -2,28 +2,36 @@
 
 import json
 import logging
+import math
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import TypeAdapter
 
 from smartroute.config import SmartRouteConfig, load_config
+from smartroute.config.schemas import RouterSettings
 from smartroute.core.analyzer import analyze
 from smartroute.core.schemas import (
     ChatMessage,
     CompletionResponse,
     ExecutionAttempt,
     RequestAnalysis,
+    RoutingConstraints,
     RoutingDecision,
     Usage,
 )
-from smartroute.core.selector import select_model
-from smartroute.exceptions import ConfigurationError, NoEligibleModelError
+from smartroute.core.selector import QualitySummaryLike, select_model
+from smartroute.exceptions import (
+    ConfigurationError,
+    NoEligibleModelError,
+    ValidationFailedError,
+)
 from smartroute.models.registry import ModelRegistry
 from smartroute.providers.base import (
     BaseProvider,
@@ -39,6 +47,7 @@ from smartroute.tracking.usage import RequestRecord
 
 _messages_adapter = TypeAdapter(list[ChatMessage])
 logger = logging.getLogger(__name__)
+_TIERS = {"simple": 0, "medium": 1, "complex": 2}
 
 
 @dataclass
@@ -51,6 +60,7 @@ class _ExecutionState:
     messages: list[ChatMessage] | None = None
     attempts: list[ExecutionAttempt] = field(default_factory=list)
     response: CompletionResponse | None = None
+    validation_status: str = "not_validated"
 
 
 class SmartRouter:
@@ -80,6 +90,7 @@ class SmartRouter:
         requires_tool_use: bool = False,
         requires_structured_output: bool = False,
         requires_multimodal: bool = False,
+        model_override: str | None = None,
     ) -> RoutingDecision:
         """Return an explainable decision without calling any provider."""
         _, analysis = self._analyze(
@@ -88,7 +99,14 @@ class SmartRouter:
             requires_structured_output=requires_structured_output,
             requires_multimodal=requires_multimodal,
         )
-        return self._select(analysis, self.registry)
+        policy = RouterSettings.model_validate(self.config.router.model_dump())
+        return self._select(
+            analysis,
+            self.registry,
+            history=self._history(analysis, policy),
+            model_override=model_override,
+            policy=policy,
+        )
 
     def _analyze(
         self,
@@ -129,14 +147,35 @@ class SmartRouter:
         return validated, analysis
 
     def _select(
-        self, analysis: RequestAnalysis, registry: ModelRegistry
+        self,
+        analysis: RequestAnalysis,
+        registry: ModelRegistry,
+        *,
+        history: Mapping[tuple[str, str], QualitySummaryLike] | None = None,
+        model_override: str | None = None,
+        constraints: RoutingConstraints | None = None,
+        policy: RouterSettings | None = None,
     ) -> RoutingDecision:
+        policy = policy or self.config.router
         return select_model(
             analysis,
             registry,
-            self.config.router.constraints,
-            objective=self.config.router.objective,
+            constraints if constraints is not None else policy.constraints,
+            objective=policy.objective,
+            weights=(policy.weights if policy.objective == "balanced" else None),
+            quality_history=history,
+            model_override=model_override,
         )
+
+    def _history(
+        self, analysis: RequestAnalysis, policy: RouterSettings
+    ) -> Mapping[tuple[str, str], QualitySummaryLike] | None:
+        settings = policy.quality_history
+        if not settings.enabled:
+            return None
+        from smartroute.tracking.history import SQLiteQualityHistory
+
+        return SQLiteQualityHistory(settings.database_path).lookup(analysis.task_type)
 
     def _provider(self, name: str) -> BaseProvider:
         if name in self._providers:
@@ -165,8 +204,16 @@ class SmartRouter:
         requires_tool_use: bool = False,
         requires_structured_output: bool = False,
         requires_multimodal: bool = False,
+        model_override: str | None = None,
+        validator: Callable[[str], float] | None = None,
     ) -> CompletionResponse:
-        """Route and execute a text completion with optional SQLite tracking."""
+        """Execute, with optional trusted ``validator(content) -> score``.
+
+        ``usage`` describes the final call; ``aggregate_usage`` covers every
+        attempt and is unknown where any usage is missing. Cost limits reserve
+        estimated costs, not charges; actual spending may exceed estimates.
+        A model override forbids fallback or escalation to a different model.
+        """
         state = _ExecutionState(
             request_id=str(uuid4()),
             timestamp=datetime.now(timezone.utc),
@@ -180,6 +227,8 @@ class SmartRouter:
                 requires_tool_use=requires_tool_use,
                 requires_structured_output=requires_structured_output,
                 requires_multimodal=requires_multimodal,
+                model_override=model_override,
+                validator=validator,
             )
             state.response = response
             return response
@@ -206,7 +255,7 @@ class SmartRouter:
         error: BaseException | None,
     ) -> None:
         response = state.response
-        usage = response.usage if response else None
+        usage = self._aggregate_usage(state.attempts) if state.attempts else None
         analysis = state.analysis
         decision = state.decision
         prompt = (
@@ -236,9 +285,22 @@ class SmartRouter:
                     else (time.monotonic() - state.started) * 1000
                 ),
                 success=response is not None,
-                fallback_count=max(0, len(state.attempts) - 1),
+                fallback_count=sum(a.trigger == "fallback" for a in state.attempts),
                 error_type=type(error).__name__ if error is not None else None,
                 prompt=prompt,
+                attempts=state.attempts,
+                total_estimated_cost=(
+                    sum(a.estimated_cost or 0 for a in state.attempts)
+                    if state.attempts
+                    else None
+                ),
+                total_usage_based_cost=(
+                    sum(a.usage_based_cost or 0 for a in state.attempts)
+                    if state.attempts
+                    and all(a.usage_based_cost is not None for a in state.attempts)
+                    else None
+                ),
+                validation_status=state.validation_status,
             )
         )
         if self.config.logging.retention_days is not None:
@@ -255,7 +317,17 @@ class SmartRouter:
         requires_tool_use: bool,
         requires_structured_output: bool,
         requires_multimodal: bool,
+        model_override: str | None,
+        validator: Callable[[str], float] | None,
     ) -> CompletionResponse:
+        policy = RouterSettings.model_validate(self.config.router.model_dump())
+        validation = policy.validation
+        if validation.enabled and not callable(validator):
+            raise ConfigurationError(
+                "Enabled validation requires a trusted validator callback"
+            )
+        if not validation.enabled and validator is not None:
+            raise ConfigurationError("Validation is not enabled")
         validated, analysis = self._analyze(
             messages,
             requires_tool_use=requires_tool_use,
@@ -272,44 +344,97 @@ class SmartRouter:
             raise NotImplementedError(
                 "Only JSON-object structured output is supported for execution"
             )
-        max_output = self.config.router.constraints.expected_output_tokens
+        max_output = policy.constraints.expected_output_tokens
         if max_output == 0:
             raise ValueError("expected_output_tokens must be positive for execution")
 
-        fallback = self.config.router.fallback
-        max_attempts = fallback.max_attempts if fallback.enabled else 1
-        deadline = state.started + self.config.router.request_timeout_seconds
+        fallback = policy.fallback
+        max_attempts = policy.max_total_attempts
+        deadline = state.started + policy.request_timeout_seconds
         attempts = state.attempts
         attempted: set[str] = set()
+        attempted_identities: set[tuple[str, str]] = set()
         last_error: RecoverableProviderError | None = None
+        history = self._history(analysis, policy)
+        min_tier = -1
+        validation_attempts = 0
+        trigger: Literal["initial", "fallback", "validation"] = "initial"
         for _ in range(max_attempts):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise RecoverableProviderError(
-                    "Request deadline exceeded"
-                ) from last_error
             available = ModelRegistry(
-                [model for model in self.registry.models if model.name not in attempted]
+                [
+                    model
+                    for model in self.registry.models
+                    if model.name not in attempted
+                    and (model.provider, model.model_id) not in attempted_identities
+                    and _TIERS[model.tier] > min_tier
+                ]
             )
+            constraints = policy.constraints
+            if constraints.max_cost_per_request is not None:
+                spent = sum(a.estimated_cost or 0 for a in attempts)
+                constraints = constraints.model_copy(
+                    update={
+                        "max_cost_per_request": max(
+                            0.0, constraints.max_cost_per_request - spent
+                        )
+                    }
+                )
             try:
-                decision = self._select(analysis, available)
+                decision = self._select(
+                    analysis,
+                    available,
+                    history=history,
+                    model_override=model_override,
+                    constraints=constraints,
+                    policy=policy,
+                )
             except NoEligibleModelError:
-                if last_error is None:
-                    raise
-                raise last_error
+                if last_error is not None:
+                    raise last_error
+                if state.validation_status == "failed":
+                    raise self._validation_failure(
+                        state, "No stronger eligible model remains"
+                    )
+                raise
             state.decision = decision
+            if not math.isfinite(
+                sum(a.estimated_cost or 0 for a in attempts) + decision.estimated_cost
+            ):
+                raise ConfigurationError("Cumulative estimated cost is not finite")
             model = self.registry.get(decision.selected_model)
             provider = self._provider(model.provider)
             if not provider.supports_model(model):
                 raise ConfigurationError(
                     f"Provider {model.provider!r} does not support model {model.name!r}"
                 )
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RecoverableProviderError(
+                    "Request deadline exceeded"
+                ) from last_error
             logger.info(
                 "Provider attempt: model=%s provider=%s attempt=%d",
                 model.name,
                 model.provider,
                 len(attempts) + 1,
             )
+            attempt = ExecutionAttempt(
+                model=model.name,
+                provider=model.provider,
+                model_id=model.model_id,
+                success=False,
+                estimated_cost=decision.estimated_cost,
+                trigger=trigger,
+                model_tier=model.tier,
+                validation_threshold=validation.threshold
+                if validation.enabled
+                else None,
+                routing_metadata=decision.decision_metadata,
+            )
+            attempts.append(attempt)
+            attempted.add(model.name)
+            attempted_identities.add((model.provider, model.model_id))
+            returned = False
             try:
                 result = provider.completion(
                     model,
@@ -318,40 +443,84 @@ class SmartRouter:
                     timeout=remaining,
                     requires_structured_output=analysis.requires_structured_output,
                 )
+                returned = True
             except RecoverableProviderError as exc:
-                attempted.add(model.name)
                 last_error = exc
                 error_type = type(exc).__name__
-                attempts.append(
-                    ExecutionAttempt(
-                        model=model.name,
-                        provider=model.provider,
-                        success=False,
-                        error_type=error_type,
-                    )
-                )
+                attempt.error_type = error_type
                 logger.warning(
                     "Provider attempt failed: model=%s provider=%s error_type=%s",
                     model.name,
                     model.provider,
                     error_type,
                 )
+                if (
+                    model_override is not None
+                    or not fallback.enabled
+                    or len(attempts) >= fallback.max_attempts
+                ):
+                    raise
+                trigger = "fallback"
                 continue
             except ProviderError as exc:
-                attempts.append(
-                    ExecutionAttempt(
-                        model=model.name,
-                        provider=model.provider,
-                        success=False,
-                        error_type=type(exc).__name__,
-                    )
-                )
+                attempt.error_type = type(exc).__name__
                 raise
-            attempts.append(
-                ExecutionAttempt(
-                    model=model.name, provider=model.provider, success=True
-                )
+            finally:
+                active_error = sys.exception()
+                if (
+                    not returned
+                    and active_error is not None
+                    and attempt.error_type is None
+                ):
+                    attempt.error_type = type(active_error).__name__
+            attempt.success = True
+            attempt.input_tokens = result.input_tokens
+            attempt.output_tokens = result.output_tokens
+            attempt.provider_latency_ms = result.latency_ms
+            attempt.usage_based_cost = estimate_usage_cost(
+                model, result.input_tokens, result.output_tokens
             )
+            last_error = None
+            if time.monotonic() >= deadline:
+                raise RecoverableProviderError("Request deadline exceeded")
+            if validation.enabled:
+                validation_attempts += 1
+                state.validation_status = "error"
+                attempt.validation_status = "error"
+                assert validator is not None
+                score = validator(result.content)
+                if isinstance(score, bool) or not isinstance(score, (int, float)):
+                    raise ValueError(
+                        "Validator must return a finite score between 0 and 1"
+                    )
+                if not math.isfinite(score) or not 0 <= score <= 1:
+                    raise ValueError(
+                        "Validator must return a finite score between 0 and 1"
+                    )
+                attempt.validation_score = float(score)
+                attempt.validation_status = (
+                    "passed" if score >= validation.threshold else "failed"
+                )
+                state.validation_status = attempt.validation_status
+                if time.monotonic() >= deadline:
+                    raise RecoverableProviderError("Request deadline exceeded")
+                if score < validation.threshold:
+                    if model_override is not None:
+                        raise self._validation_failure(
+                            state,
+                            "Validation threshold not met; model override prevents "
+                            "escalation",
+                        )
+                    if (
+                        validation_attempts >= validation.max_attempts
+                        or len(attempts) >= max_attempts
+                    ):
+                        raise self._validation_failure(
+                            state, "Validation threshold not met"
+                        )
+                    min_tier = _TIERS[model.tier]
+                    trigger = "validation"
+                    continue
             total = (
                 result.input_tokens + result.output_tokens
                 if result.input_tokens is not None and result.output_tokens is not None
@@ -374,6 +543,7 @@ class SmartRouter:
                 ),
                 latency_ms=(time.monotonic() - state.started) * 1000,
                 attempts=attempts,
+                aggregate_usage=self._aggregate_usage(attempts),
                 execution_metadata={
                     **result.raw_metadata,
                     "provider_latency_ms": result.latency_ms,
@@ -381,4 +551,31 @@ class SmartRouter:
             )
         if last_error is not None:
             raise last_error
+        if state.validation_status == "failed":
+            raise self._validation_failure(state, "Validation threshold not met")
         raise RuntimeError("No provider execution was attempted")
+
+    @staticmethod
+    def _validation_failure(
+        state: _ExecutionState, message: str
+    ) -> ValidationFailedError:
+        return ValidationFailedError(message, state.request_id, list(state.attempts))
+
+    @staticmethod
+    def _aggregate_usage(attempts: list[ExecutionAttempt]) -> Usage:
+        known_inputs = all(a.input_tokens is not None for a in attempts)
+        known_outputs = all(a.output_tokens is not None for a in attempts)
+        inputs = sum(a.input_tokens or 0 for a in attempts) if known_inputs else None
+        outputs = sum(a.output_tokens or 0 for a in attempts) if known_outputs else None
+        known_cost = all(a.usage_based_cost is not None for a in attempts)
+        return Usage(
+            input_tokens=inputs,
+            output_tokens=outputs,
+            total_tokens=inputs + outputs
+            if inputs is not None and outputs is not None
+            else None,
+            estimated_cost=sum(a.estimated_cost or 0 for a in attempts),
+            usage_based_cost=sum(a.usage_based_cost or 0 for a in attempts)
+            if known_cost
+            else None,
+        )

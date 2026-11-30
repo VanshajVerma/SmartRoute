@@ -25,7 +25,12 @@ from smartroute.benchmark.metrics import (
     percentile,
 )
 from smartroute.benchmark.reports import report_html, report_json
-from smartroute.benchmark.runner import BenchmarkReport, StrategyResult, run_benchmark
+from smartroute.benchmark.runner import (
+    BenchmarkReport,
+    HistoricalSnapshot,
+    StrategyResult,
+    run_benchmark,
+)
 from smartroute.benchmark.simulator import STRATEGIES, Strategy
 
 __all__ = [
@@ -38,6 +43,7 @@ __all__ = [
     "DatasetMetadata",
     "EvaluationResult",
     "HistoricalQuality",
+    "HistoricalSnapshot",
     "ReplayObservation",
     "STRATEGIES",
     "Strategy",

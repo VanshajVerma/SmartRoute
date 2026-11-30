@@ -1,5 +1,6 @@
 """Validated configuration for the routing engine."""
 
+import math
 import re
 from typing import Literal
 
@@ -55,6 +56,25 @@ class FallbackSettings(BaseModel):
     max_attempts: int = Field(default=1, ge=1, le=10)
 
 
+class ValidationSettings(BaseModel):
+    """Explicit opt-in validation and escalation limits."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    threshold: float = Field(default=0.8, ge=0, le=1, allow_inf_nan=False)
+    max_attempts: int = Field(default=2, ge=1, le=10)
+
+
+class QualityHistorySettings(BaseModel):
+    """Opt-in task-specific observations stored locally."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    database_path: str = Field(default=".smartroute/quality.db", min_length=1)
+
+
 class RouterSettings(BaseModel):
     """Routing policy and request constraints."""
 
@@ -65,9 +85,29 @@ class RouterSettings(BaseModel):
     request_timeout_seconds: float = Field(
         default=30, gt=0, le=600, allow_inf_nan=False
     )
+    max_total_attempts: int = Field(default=10, ge=1, le=10)
+    weights: dict[str, float] = Field(
+        default_factory=lambda: {"quality": 1.0, "cost": 1.0, "latency": 1.0}
+    )
     complexity: ComplexitySettings = Field(default_factory=ComplexitySettings)
     fallback: FallbackSettings = Field(default_factory=FallbackSettings)
+    validation: ValidationSettings = Field(default_factory=ValidationSettings)
+    quality_history: QualityHistorySettings = Field(
+        default_factory=QualityHistorySettings
+    )
     constraints: RoutingConstraints = Field(default_factory=RoutingConstraints)
+
+    @model_validator(mode="after")
+    def validate_weights(self) -> "RouterSettings":
+        if (
+            self.weights.keys() != {"quality", "cost", "latency"}
+            or any(not math.isfinite(w) or w < 0 for w in self.weights.values())
+            or not any(self.weights.values())
+        ):
+            raise ValueError(
+                "weights must contain non-negative quality, cost and latency values"
+            )
+        return self
 
 
 class ProviderSettings(BaseModel):

@@ -50,6 +50,12 @@ the sample dataset does not contain model outcomes.
 Reports include caller-supplied metadata, model names and evaluation settings.
 Do not put prompts, credentials, or other sensitive information in those fields.
 
+To compare advanced and heuristic routing, include both `"advanced"` and
+`"complexity"` in `strategies`, select one of them as `baseline`, and pass
+`advanced_objective`, `advanced_weights`, and explicit `HistoricalSnapshot`
+records as needed. The report retains the supplied policy and history snapshot;
+it never reads a mutable quality database implicitly.
+
 Evaluation helpers provide exact match, validation against a trusted Pydantic
 schema, character-level reference similarity, and recording of caller-supplied
 human, rubric, code-test, or LLM-judge outcomes. Reference similarity is not a

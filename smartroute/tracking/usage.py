@@ -4,6 +4,8 @@ from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from smartroute.core.schemas import ExecutionAttempt
+
 _SQLITE_INT_MAX = 2**63 - 1
 
 
@@ -61,6 +63,12 @@ class RequestRecord(BaseModel):
     fallback_count: int = Field(ge=0, le=_SQLITE_INT_MAX, strict=True)
     error_type: str | None = Field(default=None, pattern=r"^[A-Za-z_][A-Za-z0-9_.]*\z")
     prompt: str | None = None
+    attempts: list[ExecutionAttempt] = Field(default_factory=list)
+    total_estimated_cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    total_usage_based_cost: float | None = Field(
+        default=None, ge=0, allow_inf_nan=False
+    )
+    validation_status: str | None = None
 
     @field_validator("timestamp", mode="before")
     @classmethod

@@ -1,0 +1,44 @@
+# Configuration
+
+Load YAML through `SmartRouter.from_config(path)` or `load_config(path)`.
+[`configs/example.yaml`](../configs/example.yaml) is a working offline example
+with fictional model IDs and prices.
+
+Each model declares a unique `name`, provider, provider model ID (`model`),
+complexity `tier`, input and output prices per million tokens, context window,
+capabilities, and an optional `enabled` flag. Model prices must use a consistent
+currency and be maintained by the operator. Recognized capability names include
+`tool_use`, `structured_output`, and `multimodal`; selection can consider these
+even where provider execution does not yet support the corresponding payload.
+
+Router settings control the objective, heuristic weights and thresholds,
+fallback attempts, estimated output-token budget, provider restrictions,
+estimated cost limit, and latency limit. Unknown latency cannot satisfy a hard
+latency limit. The request timeout is budgeted across attempts, but the
+underlying HTTP client uses per-I/O timeouts rather than a hard wall-clock
+deadline.
+When a cost limit is configured, each attempt reserves its estimated cost
+against the remaining request budget. Actual charges can still exceed that
+estimate because token counts and provider billing may differ.
+
+`router.weights` controls balanced quality, cost, and latency weights.
+`router.quality_history.enabled` opts into task-specific observations stored at
+`router.quality_history.database_path`. The observations must be supplied by
+the application; SmartRoute does not infer or automatically create scores.
+`router.validation` is disabled by default and configures opt-in validation
+and escalation. `router.max_total_attempts` caps all attempts.
+
+Declare each referenced provider under `providers`. OpenAI credentials are
+specified by an environment-variable *name* (`api_key_env`), never by a key
+value in YAML. Ollama can use a configured local `base_url`. SQLite tracking is
+disabled by default; enabling it stores request metadata and usage, not prompt
+contents, unless `logging.log_prompts` is explicitly enabled. Prompt logging
+does not redact credentials. `logging.retention_days` optionally removes old
+request records on subsequent writes.
+Historical quality observations have separate, explicitly invoked retention;
+automatic request-record retention does not delete them.
+
+The loader rejects malformed YAML, unknown fields, invalid thresholds or
+weights, duplicate model names, and undeclared provider references. An eligible
+selection is not guaranteed: missing capabilities, restrictive limits, or
+unknown latency can leave no eligible models.

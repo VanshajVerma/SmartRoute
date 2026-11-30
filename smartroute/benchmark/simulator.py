@@ -6,12 +6,18 @@ from typing import Literal
 
 from smartroute.benchmark.evaluator import HistoricalQuality, ReplayObservation
 from smartroute.core.schemas import RequestAnalysis, RoutingConstraints
-from smartroute.core.selector import select_model
+from smartroute.core.selector import QualitySummaryLike, select_model
 from smartroute.exceptions import NoEligibleModelError
 from smartroute.models import ModelRegistry
 
 Strategy = Literal[
-    "always_cheap", "always_strong", "random", "complexity", "quality_aware", "oracle"
+    "always_cheap",
+    "always_strong",
+    "random",
+    "complexity",
+    "quality_aware",
+    "oracle",
+    "advanced",
 ]
 STRATEGIES: tuple[Strategy, ...] = (
     "always_cheap",
@@ -19,6 +25,7 @@ STRATEGIES: tuple[Strategy, ...] = (
     "random",
     "complexity",
     "quality_aware",
+    "advanced",
     "oracle",
 )
 _TIERS = {"simple": 0, "medium": 1, "complex": 2}
@@ -34,6 +41,9 @@ def choose_model(
     rng: random.Random,
     history: Mapping[tuple[str, str], HistoricalQuality],
     observations: Mapping[str, ReplayObservation],
+    advanced_objective: str = "balanced",
+    advanced_weights: Mapping[str, float] | None = None,
+    advanced_history: Mapping[tuple[str, str], QualitySummaryLike] | None = None,
 ) -> tuple[str | None, list[str], str]:
     """Select from the exact eligibility set returned by the core selector."""
     try:
@@ -67,6 +77,16 @@ def choose_model(
     if strategy == "complexity":
         selected = select_model(analysis, registry, constraints, objective="balanced")
         return selected.selected_model, eligible, "Core balanced complexity selector."
+    if strategy == "advanced":
+        selected = select_model(
+            analysis,
+            registry,
+            constraints,
+            objective=advanced_objective,
+            weights=advanced_weights if advanced_objective == "balanced" else None,
+            quality_history=advanced_history,
+        )
+        return selected.selected_model, eligible, selected.reason
     if strategy == "quality_aware":
         known = [name for name in eligible if (task_type, name) in history]
         if not known:

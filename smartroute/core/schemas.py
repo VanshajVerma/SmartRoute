@@ -109,6 +109,24 @@ class ExecutionAttempt(BaseModel):
     provider: str
     success: bool
     error_type: str | None = None
+    model_id: str | None = None
+    estimated_cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    usage_based_cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    provider_latency_ms: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    validation_status: Literal["not_validated", "passed", "failed", "error"] = (
+        "not_validated"
+    )
+    validation_score: float | None = Field(
+        default=None, ge=0, le=1, allow_inf_nan=False
+    )
+    trigger: Literal["initial", "fallback", "validation"] = "initial"
+    model_tier: Tier | None = None
+    validation_threshold: float | None = Field(
+        default=None, ge=0, le=1, allow_inf_nan=False
+    )
+    routing_metadata: dict[str, object] = Field(default_factory=dict)
 
 
 class CompletionResponse(BaseModel):
@@ -122,4 +140,5 @@ class CompletionResponse(BaseModel):
     usage: Usage
     latency_ms: float = Field(ge=0, allow_inf_nan=False)
     attempts: list[ExecutionAttempt]
+    aggregate_usage: Usage | None = None
     execution_metadata: dict[str, object] = Field(default_factory=dict)

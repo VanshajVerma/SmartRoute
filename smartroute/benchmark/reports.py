@@ -25,6 +25,7 @@ def report_html(report: BenchmarkReport) -> str:
         "complexity": "Complexity",
         "quality_aware": "Quality aware",
         "oracle": "Oracle (offline only)",
+        "advanced": "Advanced",
     }
     labels = [safe_labels[result.strategy] for result in report.results]
     costs = [result.metrics.total_simulated_cost for result in report.results]

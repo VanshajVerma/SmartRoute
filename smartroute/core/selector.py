@@ -3,6 +3,7 @@
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Protocol
 
 from smartroute.core.schemas import RequestAnalysis, RoutingConstraints, RoutingDecision
 from smartroute.exceptions import NoEligibleModelError
@@ -11,6 +12,19 @@ from smartroute.models import ModelMetadata, ModelRegistry
 _TIERS = {"simple": 0, "medium": 1, "complex": 2}
 _METRICS = ("quality", "cost", "latency")
 _DEFAULT_WEIGHTS = dict.fromkeys(_METRICS, 1.0)
+
+
+class QualitySummaryLike(Protocol):
+    """The immutable observation summary needed for reproducible selection."""
+
+    @property
+    def mean_quality(self) -> float: ...
+
+    @property
+    def sample_count(self) -> int: ...
+
+    @property
+    def methods(self) -> tuple[str, ...]: ...
 
 
 @dataclass(frozen=True)
@@ -94,6 +108,8 @@ def select_model(
     objective: str = "balanced",
     *,
     weights: Mapping[str, float] | None = None,
+    quality_history: Mapping[tuple[str, str], QualitySummaryLike] | None = None,
+    model_override: str | None = None,
 ) -> RoutingDecision:
     """Select without making provider calls.
 
@@ -105,6 +121,11 @@ def select_model(
     Cost, quality and latency objectives rank all eligible tiers. Quality and
     latency objectives prefer observed values over unknown ones. Ties use cost
     (except for the cost objective), then tier proximity and name.
+
+    An explicit ``quality_history`` snapshot uses (provider, model_id) keys
+    for this analysis's task. Missing observations remain unknown. Sample
+    counts and evaluator methods are surfaced as provenance; a mean across
+    different methods is an assumption, not ground truth.
     """
     if objective not in {"cost", "balanced", "quality", "latency"}:
         raise ValueError(f"Unknown selection objective: {objective!r}")
@@ -126,6 +147,38 @@ def select_model(
         metric: weight / weight_scale for metric, weight in selected_weights.items()
     }
 
+    history_metadata: dict[str, object] = {}
+    if quality_history is not None:
+        models = []
+        for model in registry.models:
+            summary = quality_history.get((model.provider, model.model_id))
+            if summary is not None and (
+                not math.isfinite(summary.mean_quality)
+                or not 0 <= summary.mean_quality <= 1
+                or type(summary.sample_count) is not int
+                or summary.sample_count < 1
+                or not summary.methods
+                or any(
+                    not isinstance(method, str) or not method
+                    for method in summary.methods
+                )
+            ):
+                raise ValueError("Invalid quality history summary")
+            history_metadata[model.name] = {
+                "provider": model.provider,
+                "model_id": model.model_id,
+                "task_type": analysis.task_type,
+                "mean_quality": summary.mean_quality if summary else None,
+                "sample_count": summary.sample_count if summary else 0,
+                "methods": sorted(set(summary.methods)) if summary else [],
+            }
+            models.append(
+                model.model_copy(
+                    update={"quality": summary.mean_quality if summary else None}
+                )
+            )
+        registry = ModelRegistry(models)
+
     candidates, rejected = _filter_candidates(analysis, registry, constraints)
     if not candidates:
         raise NoEligibleModelError(
@@ -133,7 +186,17 @@ def select_model(
         )
 
     ranked = candidates
-    if objective == "balanced":
+    if model_override is not None:
+        ranked = [
+            candidate
+            for candidate in candidates
+            if candidate.model.name == model_override
+        ]
+        if not ranked:
+            raise NoEligibleModelError(
+                f"Override model {model_override!r} is not eligible"
+            )
+    elif objective == "balanced":
         request_tier = _TIERS[analysis.complexity_tier]
         tiers = {_TIERS[candidate.model.tier] for candidate in candidates}
         higher = [tier for tier in tiers if tier >= request_tier]
@@ -222,6 +285,11 @@ def select_model(
             f"(requested: {analysis.complexity_tier}); "
             f"ranking used: {', '.join(active_metrics) or 'no metrics'}."
         )
+    if quality_history is not None:
+        reason += (
+            " Task-history scores are evaluator-derived; mixed-method means are "
+            "assumptions, not ground truth."
+        )
     return RoutingDecision(
         selected_model=chosen.model.name,
         selected_provider=chosen.model.provider,
@@ -234,6 +302,11 @@ def select_model(
         rejected_candidates=rejected,
         decision_metadata={
             "objective": objective,
+            "model_override": model_override,
+            "quality_source": "task_history"
+            if quality_history is not None
+            else "model_metadata",
+            "quality_history": history_metadata,
             "estimated_input_tokens": analysis.input_tokens,
             "estimated_output_tokens": constraints.expected_output_tokens,
             "context_tokens_required": required_context,
