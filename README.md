@@ -6,12 +6,24 @@ supports deterministic, offline dry-run routing and text completion through
 mock, OpenAI, and Ollama providers, plus offline benchmark simulation and
 replay, a developer CLI, and an authenticated local HTTP API.
 
-## Development setup
+## Installation and development
 
-Requirements: Python 3.12 or newer and [uv](https://docs.astral.sh/uv/).
+Requirements: Git, Python 3.12 or newer and
+[uv](https://docs.astral.sh/uv/). Clone the repository to obtain the sample
+configuration and dataset, then install and run the offline quickstart:
 
 ```bash
+git clone https://github.com/VanshajVerma/SmartRoute.git
+cd SmartRoute
 uv sync --locked
+uv run python examples/quickstart.py
+uv run smartroute route --dry-run "Explain binary search" --config configs/example.yaml
+uv run smartroute bench run --config configs/example.yaml --dataset datasets/sample_prompts.jsonl
+```
+
+For development, also run:
+
+```bash
 uv run python -c "import smartroute"
 uv run pytest
 uv run ruff check .
@@ -92,7 +104,8 @@ is provided, so never put credentials in prompts.
 The bundled 100-prompt dataset supports reproducible offline strategy
 comparisons, with optional replay of separately supplied observations.
 Simulation costs are estimates and do not measure quality or live latency.
-See [benchmarking methodology and usage](docs/benchmarking.md).
+See [benchmarking methodology and usage](docs/benchmarking.md) and
+[illustrative, reproducible simulation results](docs/benchmark-results.md).
 
 ## CLI and HTTP API
 
@@ -117,6 +130,8 @@ reuses the core routing and registry components.
 
 See the [architecture](docs/architecture.md),
 [configuration](docs/configuration.md), and
-[routing strategies](docs/routing-strategies.md) documentation.
+[routing strategies](docs/routing-strategies.md) documentation. See also
+[provider integration](docs/providers.md),
+[contributing](CONTRIBUTING.md), and [release preparation](docs/releasing.md).
 
 The project is licensed under the [MIT License](LICENSE).
