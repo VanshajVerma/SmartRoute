@@ -1,0 +1,197 @@
+"""Tests for request features and deterministic complexity scoring."""
+
+import math
+
+import pytest
+
+from smartroute.core.analyzer import analyze, estimate_tokens
+from smartroute.core.complexity import complexity_tier, score_complexity
+from smartroute.core.schemas import ChatMessage, ComplexityConfig
+
+
+def request(text: str, **kwargs: object):
+    return analyze(
+        [ChatMessage(role="user", content=text)],
+        ComplexityConfig(),
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "task_type"),
+    [
+        ("Classify this feedback as positive or negative.", "classification"),
+        ("Summarize this article.", "summarization"),
+        ("Extract the names and dates.", "extraction"),
+        ("What is 2 + 2?", "math"),
+        ("Write a Python function to sort a list.", "coding"),
+        ("Debug this code: `print(value)`", "coding"),
+    ],
+)
+def test_common_task_types(text: str, task_type: str) -> None:
+    result = request(text)
+    assert result.task_type == task_type
+    assert 0 <= result.complexity_score <= 1
+    assert all(0 <= value <= 1 for value in result.signals.values())
+
+
+def test_reasoning_is_detected_even_in_a_short_request() -> None:
+    result = request("Prove that the square root of 2 is irrational.")
+    assert result.requires_reasoning
+    assert result.signals["reasoning"] == 0.9
+    assert result.complexity_tier == "medium"
+
+
+def test_multistep_reasoning_exceeds_simple_classification() -> None:
+    simple = request("Classify this feedback as positive or negative.")
+    reasoning = request("Compare the trade-offs step by step and explain why.")
+    assert simple.complexity_tier == "simple"
+    assert reasoning.requires_reasoning
+    assert reasoning.complexity_score > simple.complexity_score
+
+
+def test_code_presence_alone_does_not_make_a_summary_complex() -> None:
+    result = request("Summarize this code:\n```python\ndef f(x):\n    return x\n```")
+    assert result.contains_code
+    assert result.task_type == "summarization"
+    assert result.signals["coding"] < 0.5
+    assert result.complexity_tier == "simple"
+
+
+def test_debugging_and_algorithm_design_signal_reasoning() -> None:
+    debugging = request("Debug this code: `print(value)`")
+    algorithm = request("Implement an efficient sorting algorithm.")
+    assert debugging.requires_reasoning and algorithm.requires_reasoning
+    assert debugging.complexity_tier == "medium"
+    assert algorithm.complexity_tier == "medium"
+
+
+def test_long_context_is_measured_separately_from_reasoning() -> None:
+    short = request("Summarize this article: evidence.")
+    long = request(
+        "Summarize this article: " + "The reason why we analyze evidence. " * 2000
+    )
+    assert not long.requires_reasoning
+    assert long.signals["reasoning"] == short.signals["reasoning"] == 0
+    assert long.signals["context"] == 1
+    assert long.complexity_tier == "simple"
+    assert long.input_tokens > short.input_tokens
+
+
+def test_context_tokens_are_subset_of_all_input_tokens() -> None:
+    messages = [
+        ChatMessage(role="system", content="Be brief."),
+        ChatMessage(role="user", content="A previous question"),
+        ChatMessage(role="assistant", content="An earlier answer"),
+        ChatMessage(role="user", content="Summarize this."),
+    ]
+    result = analyze(messages, ComplexityConfig())
+    assert result.input_tokens == sum(estimate_tokens(m.content) for m in messages)
+    assert result.context_tokens == result.input_tokens - estimate_tokens(
+        messages[-1].content
+    )
+    assert result.signals["context"] == result.input_tokens / 8192
+
+
+def test_non_ascii_and_punctuation_contribute_to_token_estimate() -> None:
+    assert estimate_tokens("") == 0
+    assert estimate_tokens("你好世界") >= 4
+    assert estimate_tokens("(){},") >= 5
+
+
+def test_capabilities_inferred_or_explicitly_required() -> None:
+    inferred = request("Search the web and return the results as JSON.")
+    assert inferred.requires_tool_use
+    assert inferred.requires_structured_output
+    assert inferred.signals["structural"] > 0
+    explicit = request(
+        "Hello.",
+        requires_tool_use=True,
+        requires_structured_output=True,
+        requires_multimodal=True,
+    )
+    assert explicit.requires_tool_use
+    assert explicit.requires_structured_output
+    assert explicit.requires_multimodal
+    assert request("Describe this image.").requires_multimodal
+    assert request("Use tools to answer.").requires_tool_use
+
+
+def test_previous_assistant_instructions_do_not_set_current_capabilities() -> None:
+    result = analyze(
+        [
+            ChatMessage(role="assistant", content="Search the web and return JSON."),
+            ChatMessage(role="user", content="Hello."),
+        ],
+        ComplexityConfig(),
+    )
+    assert not result.requires_tool_use
+    assert not result.requires_structured_output
+
+
+def test_system_output_requirement_is_respected() -> None:
+    result = analyze(
+        [
+            ChatMessage(role="system", content="Always respond in JSON format."),
+            ChatMessage(role="user", content="Hello."),
+        ],
+        ComplexityConfig(),
+    )
+    assert result.requires_structured_output
+    assert request(
+        "Summarize this article: Hello. Return output as JSON."
+    ).requires_structured_output
+
+
+def test_stability_and_configurable_weights() -> None:
+    messages = [ChatMessage(role="user", content="Prove this equation step by step.")]
+    defaults = ComplexityConfig()
+    assert analyze(messages, defaults) == analyze(messages, defaults)
+    reasoning_only = ComplexityConfig(
+        weights={
+            "reasoning": 1.0,
+            "coding": 0.0,
+            "task": 0.0,
+            "context": 0.0,
+            "dependency": 0.0,
+            "structural": 0.0,
+        }
+    )
+    result = analyze(messages, reasoning_only)
+    assert result.complexity_score == result.signals["reasoning"]
+    assert result.complexity_tier == "complex"
+
+
+def test_threshold_boundaries_are_inclusive_and_configurable() -> None:
+    config = ComplexityConfig(simple_threshold=0.2, medium_threshold=0.6)
+    assert complexity_tier(0.2, config) == "simple"
+    assert complexity_tier(math.nextafter(0.2, 1), config) == "medium"
+    assert complexity_tier(0.6, config) == "medium"
+    assert complexity_tier(math.nextafter(0.6, 1), config) == "complex"
+
+
+def test_missing_or_invalid_scoring_signals_fail() -> None:
+    config = ComplexityConfig()
+    signals = {
+        "reasoning": 0.2,
+        "coding": 0.2,
+        "task": 0.2,
+        "context": 0.2,
+        "dependency": 0.2,
+        "structural": 0.2,
+    }
+    assert score_complexity(signals, config) == pytest.approx(0.2)
+    del signals["reasoning"]
+    with pytest.raises(ValueError, match="missing signals"):
+        score_complexity(signals, config)
+    signals["reasoning"] = float("nan")
+    with pytest.raises(ValueError, match="signals"):
+        score_complexity(signals, config)
+
+
+def test_empty_input_and_invalid_context_window() -> None:
+    result = analyze([], ComplexityConfig())
+    assert result.input_tokens == result.context_tokens == 0
+    assert result.complexity_tier == "simple"
+    with pytest.raises(ValueError, match="context_window"):
+        analyze([], ComplexityConfig(), context_window=0)

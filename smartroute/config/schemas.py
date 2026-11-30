@@ -1,0 +1,123 @@
+"""Validated configuration for the routing engine."""
+
+import re
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from smartroute.core.schemas import (
+    DEFAULT_WEIGHTS,
+    ComplexityConfig,
+    RoutingConstraints,
+)
+from smartroute.models.metadata import ModelMetadata
+
+
+class Thresholds(BaseModel):
+    """Complexity tier boundaries."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    simple: float = Field(default=0.35, ge=0, le=1, allow_inf_nan=False)
+    medium: float = Field(default=0.70, ge=0, le=1, allow_inf_nan=False)
+
+
+class ComplexitySettings(BaseModel):
+    """Settings for deterministic complexity analysis."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["heuristic"] = "heuristic"
+    thresholds: Thresholds = Field(default_factory=Thresholds)
+    weights: dict[str, float] = Field(default_factory=lambda: DEFAULT_WEIGHTS.copy())
+
+    @model_validator(mode="after")
+    def validate_complexity(self) -> "ComplexitySettings":
+        """Validate thresholds and weights together."""
+        self.to_engine_config()
+        return self
+
+    def to_engine_config(self) -> ComplexityConfig:
+        """Return the configuration consumed by the analysis engine."""
+        return ComplexityConfig(
+            simple_threshold=self.thresholds.simple,
+            medium_threshold=self.thresholds.medium,
+            weights=self.weights,
+        )
+
+
+class FallbackSettings(BaseModel):
+    """Limits for future provider fallback execution."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    max_attempts: int = Field(default=1, ge=1, le=10)
+
+
+class RouterSettings(BaseModel):
+    """Routing policy and request constraints."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    strategy: Literal["complexity"] = "complexity"
+    objective: Literal["cost", "balanced", "quality", "latency"] = "balanced"
+    complexity: ComplexitySettings = Field(default_factory=ComplexitySettings)
+    fallback: FallbackSettings = Field(default_factory=FallbackSettings)
+    constraints: RoutingConstraints = Field(default_factory=RoutingConstraints)
+
+
+class ProviderSettings(BaseModel):
+    """Provider connection settings, excluding credential values."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    api_key_env: str | None = None
+    base_url: str | None = None
+
+    @model_validator(mode="after")
+    def validate_env_name(self) -> "ProviderSettings":
+        """Only accept environment-variable names, not credential values."""
+        if self.api_key_env is not None and not re.fullmatch(
+            r"[A-Z_][A-Z0-9_]*", self.api_key_env
+        ):
+            raise ValueError(
+                "api_key_env must be an uppercase environment variable name"
+            )
+        return self
+
+
+class LoggingSettings(BaseModel):
+    """Privacy-conscious storage settings for future tracking."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    backend: Literal["sqlite"] = "sqlite"
+    database_path: str = ".smartroute/data.db"
+
+
+class SmartRouteConfig(BaseModel):
+    """Validated configuration shared across SDK entry points."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    router: RouterSettings = Field(default_factory=RouterSettings)
+    models: list[ModelMetadata] = Field(min_length=1)
+    providers: dict[str, ProviderSettings]
+    logging: LoggingSettings = Field(default_factory=LoggingSettings)
+
+    @model_validator(mode="after")
+    def validate_references(self) -> "SmartRouteConfig":
+        """Require unique model names and declared providers."""
+        names = [model.name for model in self.models]
+        if len(set(names)) != len(names):
+            raise ValueError("model names must be unique")
+        missing = sorted(
+            {model.provider for model in self.models} - self.providers.keys()
+        )
+        if missing:
+            raise ValueError(
+                f"models reference undeclared providers: {', '.join(missing)}"
+            )
+        return self

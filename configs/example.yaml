@@ -1,5 +1,4 @@
-# Illustrative future configuration only; loading and validation are not implemented.
-# Never put credentials in this file.
+# Synthetic model names and prices for offline routing examples, not real pricing.
 router:
   strategy: complexity
   objective: balanced
@@ -9,37 +8,41 @@ router:
       simple: 0.35
       medium: 0.70
   fallback:
-    enabled: true
-    max_attempts: 2
+    enabled: false
+    max_attempts: 1
   constraints:
-    max_cost_per_request: 0.05
-    max_latency_ms: 10000
-    require_tool_support: false
+    expected_output_tokens: 256
 
 models:
   - name: fast
-    provider: openai
-    model: YOUR_CHEAP_MODEL
+    provider: mock
+    model: mock-fast
     tier: simple
-    enabled: true
+    input_price_per_million: 0.10
+    output_price_per_million: 0.20
+    context_window: 8192
+    capabilities: []
   - name: balanced
-    provider: openai
-    model: YOUR_MID_MODEL
+    provider: mock
+    model: mock-balanced
     tier: medium
-    enabled: true
+    input_price_per_million: 0.50
+    output_price_per_million: 1.00
+    context_window: 16384
+    capabilities: [structured_output, tool_use]
   - name: powerful
-    provider: openai
-    model: YOUR_STRONG_MODEL
+    provider: mock
+    model: mock-powerful
     tier: complex
-    enabled: true
+    input_price_per_million: 2.00
+    output_price_per_million: 4.00
+    context_window: 32768
+    capabilities: [structured_output, tool_use]
 
 providers:
-  openai:
-    api_key_env: OPENAI_API_KEY
-  ollama:
-    base_url: http://localhost:11434/v1
+  mock: {}
 
 logging:
-  enabled: true
+  enabled: false
   backend: sqlite
   database_path: .smartroute/data.db

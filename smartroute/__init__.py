@@ -1,4 +1,5 @@
-"""SmartRoute's package foundation.
+"""Explainable, provider-independent model routing."""
 
-Routing and other public interfaces will be introduced in later phases.
-"""
+from smartroute.core.router import SmartRouter
+
+__all__ = ["SmartRouter"]
