@@ -10,14 +10,21 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = "MIT"
 dependencies = [
+    "fastapi>=0.115,<1",
     "openai>=1.68,<3",
     "plotly>=6,<7",
     "pydantic>=2.10,<3",
     "pyyaml>=6.0,<7",
+    "typer>=0.15,<1",
+    "uvicorn>=0.34,<1",
 ]
+
+[project.scripts]
+smartroute = "smartroute.cli:app"
 
 [dependency-groups]
 dev = [
+    "httpx>=0.28,<1",
     "mypy>=1.15",
     "pytest>=8.3",
     "ruff>=0.11",

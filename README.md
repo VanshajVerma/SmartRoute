@@ -4,7 +4,7 @@ SmartRoute is an early-stage, open-source Python project for explainable,
 complexity-aware LLM routing and reproducible benchmarking. It currently
 supports deterministic, offline dry-run routing and text completion through
 mock, OpenAI, and Ollama providers, plus offline benchmark simulation and
-replay. The CLI and HTTP API are not implemented yet.
+replay, a developer CLI, and an authenticated local HTTP API.
 
 ## Development setup
 
@@ -93,6 +93,14 @@ The bundled 100-prompt dataset supports reproducible offline strategy
 comparisons, with optional replay of separately supplied observations.
 Simulation costs are estimates and do not measure quality or live latency.
 See [benchmarking methodology and usage](docs/benchmarking.md).
+
+## CLI and HTTP API
+
+The CLI can initialize an offline mock configuration, inspect models, analyze
+prompts, preview routing, and run offline benchmarks. The HTTP API reuses the
+same router and requires an explicit configuration and bearer key. See the
+[CLI and API guide](docs/interfaces.md) for commands, the supported
+OpenAI-compatible subset, and local deployment security.
 
 ## Configuration
 
