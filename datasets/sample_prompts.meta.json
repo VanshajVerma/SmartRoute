@@ -1,0 +1,24 @@
+{
+  "version": "1.0.0",
+  "source": "Original prompts authored for SmartRoute",
+  "description": "A fixed, curated set of 100 fictional or general-purpose prompts for local benchmark development across eight task types. Some mathematics items include exact reference answers.",
+  "dataset_file": "sample_prompts.jsonl",
+  "prompt_count": 100,
+  "task_type_counts": {
+    "general": 12,
+    "summarization": 12,
+    "classification": 12,
+    "extraction": 12,
+    "math": 13,
+    "coding": 13,
+    "reasoning": 13,
+    "long_context": 13
+  },
+  "limitations": [
+    "This illustrative, hand-curated sample is not scientifically representative of production traffic, languages, users, or task distributions.",
+    "Difficulty and tags are subjective labels, not measured properties or model performance.",
+    "The long-context examples include one passage of approximately 1,000 or more words; they do not represent the full range of long-context lengths or formats.",
+    "Most prompts have no reference answer; exact references alone cannot evaluate open-ended response quality.",
+    "The dataset contains prompts and selected reference answers, not observed model outputs, quality scores, costs, or latencies."
+  ]
+}

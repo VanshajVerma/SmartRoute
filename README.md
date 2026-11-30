@@ -3,8 +3,8 @@
 SmartRoute is an early-stage, open-source Python project for explainable,
 complexity-aware LLM routing and reproducible benchmarking. It currently
 supports deterministic, offline dry-run routing and text completion through
-mock, OpenAI, and Ollama providers. Benchmarking, the CLI, and the HTTP API
-are not implemented yet.
+mock, OpenAI, and Ollama providers, plus offline benchmark simulation and
+replay. The CLI and HTTP API are not implemented yet.
 
 ## Development setup
 
@@ -83,18 +83,24 @@ remains unknown unless a provider reports it. Only enable `logging.log_prompts`
 if storing full message contents is appropriate; no automatic secret redaction
 is provided, so never put credentials in prompts.
 
+## SmartBench
+
+The bundled 100-prompt dataset supports reproducible offline strategy
+comparisons, with optional replay of separately supplied observations.
+Simulation costs are estimates and do not measure quality or live latency.
+See [benchmarking methodology and usage](docs/benchmarking.md).
+
 ## Configuration
 
 [`configs/example.yaml`](configs/example.yaml) is a working offline example.
-Model identifiers and policies are examples, not recommendations. For future
-live integrations, credentials belong in environment variables, never in the
-YAML file; see
-[`.env.example`](.env.example). No API keys are needed for the current checks.
+Model identifiers and policies are examples, not recommendations. For live
+integrations, credentials belong in environment variables, never in the YAML
+file; see [`.env.example`](.env.example). No API keys are needed for the checks.
 
 ## Architecture and roadmap
 
 The package separates request analysis, complexity scoring, model metadata,
-selection, and configuration. Future provider execution and usage tracking
-will remain independent, and SmartBench will reuse the routing components.
+selection, configuration, provider execution, and usage tracking. SmartBench
+reuses the core routing and registry components.
 
 The project is licensed under the [MIT License](LICENSE).
