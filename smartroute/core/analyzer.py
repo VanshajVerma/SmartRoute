@@ -2,6 +2,7 @@
 
 import math
 import re
+from typing import Literal
 
 from smartroute.core.complexity import complexity_tier, score_complexity
 from smartroute.core.schemas import ChatMessage, ComplexityConfig, RequestAnalysis
@@ -74,6 +75,12 @@ _CONSTRAINT = re.compile(
     r"dependent on)\b|^\s*(?:\d+[.)]|[-*])\s+",
     re.IGNORECASE | re.MULTILINE,
 )
+_STRUCTURED_FORMATS: dict[str, Literal["json", "yaml", "xml", "csv"]] = {
+    "json": "json",
+    "yaml": "yaml",
+    "xml": "xml",
+    "csv": "csv",
+}
 
 
 def estimate_tokens(text: str) -> int:
@@ -141,7 +148,16 @@ def analyze(
     reasoning = bool(_REASONING.search(request)) or math_task or coding_reasoning
     multistep = bool(_MULTISTEP.search(request))
     tool_use = requires_tool_use or bool(_TOOL.search(instructions))
-    structured = requires_structured_output or bool(_STRUCTURED.search(instructions))
+    structured_match = _STRUCTURED.search(instructions)
+    structured = requires_structured_output or bool(structured_match)
+    format_match = (
+        re.search(r"\b(json|yaml|xml|csv)\b", structured_match.group(), re.IGNORECASE)
+        if structured_match
+        else None
+    )
+    structured_format = (
+        _STRUCTURED_FORMATS[format_match.group().lower()] if format_match else None
+    )
     multimodal = requires_multimodal or bool(_MULTIMODAL.search(instructions))
 
     if coding_task:
@@ -177,6 +193,7 @@ def analyze(
         requires_reasoning=reasoning or multistep,
         requires_tool_use=tool_use,
         requires_structured_output=structured,
+        structured_format=structured_format,
         requires_multimodal=multimodal,
         complexity_score=score,
         complexity_tier=complexity_tier(score, config),

@@ -2,6 +2,7 @@
 router:
   strategy: complexity
   objective: balanced
+  request_timeout_seconds: 30
   complexity:
     mode: heuristic
     thresholds:

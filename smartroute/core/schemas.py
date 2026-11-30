@@ -57,6 +57,7 @@ class RequestAnalysis(BaseModel):
     requires_reasoning: bool
     requires_tool_use: bool
     requires_structured_output: bool
+    structured_format: Literal["json", "yaml", "xml", "csv"] | None = None
     requires_multimodal: bool
     complexity_score: float = Field(ge=0, le=1, allow_inf_nan=False)
     complexity_tier: Tier
@@ -88,3 +89,35 @@ class RoutingDecision(BaseModel):
     reason: str
     rejected_candidates: list[dict[str, str]]
     decision_metadata: dict[str, object]
+
+
+class Usage(BaseModel):
+    """Provider-reported usage and the pre-execution cost estimate."""
+
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    total_tokens: int | None = Field(default=None, ge=0)
+    estimated_cost: float = Field(ge=0, allow_inf_nan=False)
+    actual_cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
+class ExecutionAttempt(BaseModel):
+    """One execution attempt without prompt or credential content."""
+
+    model: str
+    provider: str
+    success: bool
+    error_type: str | None = None
+
+
+class CompletionResponse(BaseModel):
+    """A normalized completion and its routing and execution metadata."""
+
+    content: str
+    model: str
+    provider: str
+    routing: RoutingDecision
+    usage: Usage
+    latency_ms: float = Field(ge=0, allow_inf_nan=False)
+    attempts: list[ExecutionAttempt]
+    execution_metadata: dict[str, object] = Field(default_factory=dict)

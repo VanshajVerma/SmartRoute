@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from smartroute.core.schemas import RequestAnalysis, RoutingConstraints, RoutingDecision
+from smartroute.exceptions import NoEligibleModelError
 from smartroute.models import ModelMetadata, ModelRegistry
 
 _TIERS = {"simple": 0, "medium": 1, "complex": 2}
@@ -127,7 +128,9 @@ def select_model(
 
     candidates, rejected = _filter_candidates(analysis, registry, constraints)
     if not candidates:
-        raise ValueError(f"No eligible model; rejected candidates: {rejected}")
+        raise NoEligibleModelError(
+            f"No eligible model; rejected candidates: {rejected}"
+        )
 
     ranked = candidates
     if objective == "balanced":

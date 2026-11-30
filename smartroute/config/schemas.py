@@ -47,7 +47,7 @@ class ComplexitySettings(BaseModel):
 
 
 class FallbackSettings(BaseModel):
-    """Limits for future provider fallback execution."""
+    """Limits for recoverable provider fallback execution."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -62,6 +62,9 @@ class RouterSettings(BaseModel):
 
     strategy: Literal["complexity"] = "complexity"
     objective: Literal["cost", "balanced", "quality", "latency"] = "balanced"
+    request_timeout_seconds: float = Field(
+        default=30, gt=0, le=600, allow_inf_nan=False
+    )
     complexity: ComplexitySettings = Field(default_factory=ComplexitySettings)
     fallback: FallbackSettings = Field(default_factory=FallbackSettings)
     constraints: RoutingConstraints = Field(default_factory=RoutingConstraints)

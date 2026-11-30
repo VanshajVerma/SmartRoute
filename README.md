@@ -2,8 +2,9 @@
 
 SmartRoute is an early-stage, open-source Python project for explainable,
 complexity-aware LLM routing and reproducible benchmarking. It currently
-supports deterministic, offline dry-run routing. Provider execution,
-benchmarking, the CLI, and the HTTP API are not implemented yet.
+supports deterministic, offline dry-run routing and text completion through
+mock, OpenAI, and Ollama providers. Benchmarking, the CLI, and the HTTP API
+are not implemented yet.
 
 ## Development setup
 
@@ -39,6 +40,31 @@ actual usage; an eligible model may still reject an oversized request.
 The balanced objective prefers the nearest eligible complexity tier at or above
 the request tier, falling back to the highest available lower tier. Cost,
 quality, and latency objectives rank across all eligible tiers.
+
+## Completion
+
+The bundled configuration uses a deterministic mock provider:
+
+```python
+from smartroute import SmartRouter
+
+router = SmartRouter.from_config("configs/example.yaml")
+response = router.completion([{"role": "user", "content": "Hello"}])
+print(response.content, response.routing.reason, response.usage.estimated_cost)
+```
+
+For OpenAI, declare an `openai` provider with an `api_key_env` containing the
+environment-variable name and provide model metadata and current prices; never
+put the key itself in YAML. Ollama uses an OpenAI-compatible local endpoint.
+Execution only supports text messages; tool calls and multimodal payloads are
+not yet supported. Structured-output execution supports JSON-object mode, not
+YAML, XML, CSV, or application-schema validation. When JSON is requested
+without mentioning it in the messages, SmartRoute adds a system instruction
+and includes it in routing estimates. Pre-execution cost is an estimate, not
+actual spending. Fallbacks are disabled by default; when enabled, only
+recoverable failures are retried against other eligible models, within the
+configured attempt limit. Each attempt receives the remaining request-timeout
+budget; the underlying HTTP client's timeout is not a hard wall-clock deadline.
 
 ## Configuration
 
