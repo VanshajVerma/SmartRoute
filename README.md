@@ -66,6 +66,23 @@ recoverable failures are retried against other eligible models, within the
 configured attempt limit. Each attempt receives the remaining request-timeout
 budget; the underlying HTTP client's timeout is not a hard wall-clock deadline.
 
+## Usage tracking
+
+SQLite tracking is disabled by default. To enable it, set `logging.enabled`
+and optionally `logging.database_path` in the YAML configuration; use
+`router.usage_records()` to inspect persisted successes and failures. Records
+contain a request ID, selection metadata, latency, and usage where available.
+Prompt text and provider error messages are not stored by default.
+`logging.retention_days` optionally removes older records on subsequent writes.
+Storage errors are propagated, including errors after a provider call has
+already completed; retrying the request can therefore incur additional costs.
+
+The pre-execution estimate and usage-based cost (calculated using reported
+tokens and configured prices) are estimates, not an invoice. `actual_cost`
+remains unknown unless a provider reports it. Only enable `logging.log_prompts`
+if storing full message contents is appropriate; no automatic secret redaction
+is provided, so never put credentials in prompts.
+
 ## Configuration
 
 [`configs/example.yaml`](configs/example.yaml) is a working offline example.

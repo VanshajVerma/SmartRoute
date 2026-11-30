@@ -1,9 +1,14 @@
 """Provider-independent entry point for routing and execution."""
 
+import json
 import logging
+import sys
 import time
 from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from pydantic import TypeAdapter
 
@@ -20,13 +25,32 @@ from smartroute.core.schemas import (
 from smartroute.core.selector import select_model
 from smartroute.exceptions import ConfigurationError, NoEligibleModelError
 from smartroute.models.registry import ModelRegistry
-from smartroute.providers.base import BaseProvider, RecoverableProviderError
+from smartroute.providers.base import (
+    BaseProvider,
+    ProviderError,
+    RecoverableProviderError,
+)
 from smartroute.providers.mock import MockProvider
 from smartroute.providers.ollama import OllamaProvider
 from smartroute.providers.openai import OpenAIProvider
+from smartroute.tracking.cost import estimate_usage_cost
+from smartroute.tracking.storage import SQLiteStorage
+from smartroute.tracking.usage import RequestRecord
 
 _messages_adapter = TypeAdapter(list[ChatMessage])
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _ExecutionState:
+    request_id: str
+    timestamp: datetime
+    started: float
+    analysis: RequestAnalysis | None = None
+    decision: RoutingDecision | None = None
+    messages: list[ChatMessage] | None = None
+    attempts: list[ExecutionAttempt] = field(default_factory=list)
+    response: CompletionResponse | None = None
 
 
 class SmartRouter:
@@ -42,6 +66,7 @@ class SmartRouter:
         self.config = config
         self.registry = ModelRegistry(config.models)
         self._providers = dict(providers or {})
+        self._storage: SQLiteStorage | None = None
 
     @classmethod
     def from_config(cls, path: str | Path) -> "SmartRouter":
@@ -141,14 +166,104 @@ class SmartRouter:
         requires_structured_output: bool = False,
         requires_multimodal: bool = False,
     ) -> CompletionResponse:
-        """Route and execute a text completion within the configured deadline."""
-        started = time.monotonic()
+        """Route and execute a text completion with optional SQLite tracking."""
+        state = _ExecutionState(
+            request_id=str(uuid4()),
+            timestamp=datetime.now(timezone.utc),
+            started=time.monotonic(),
+        )
+        storage = self._get_storage() if self.config.logging.enabled else None
+        try:
+            response = self._completion(
+                state,
+                messages,
+                requires_tool_use=requires_tool_use,
+                requires_structured_output=requires_structured_output,
+                requires_multimodal=requires_multimodal,
+            )
+            state.response = response
+            return response
+        finally:
+            if storage is not None:
+                error = sys.exception() if state.response is None else None
+                self._record_execution(storage, state, error)
+
+    def _get_storage(self) -> SQLiteStorage:
+        if self._storage is None:
+            self._storage = SQLiteStorage(self.config.logging.database_path)
+        return self._storage
+
+    def usage_records(self) -> list[RequestRecord]:
+        """Return persisted request records when tracking is enabled."""
+        if not self.config.logging.enabled:
+            raise ConfigurationError("Usage tracking is not enabled")
+        return self._get_storage().list_records()
+
+    def _record_execution(
+        self,
+        storage: SQLiteStorage,
+        state: _ExecutionState,
+        error: BaseException | None,
+    ) -> None:
+        response = state.response
+        usage = response.usage if response else None
+        analysis = state.analysis
+        decision = state.decision
+        prompt = (
+            json.dumps([message.model_dump() for message in state.messages])
+            if self.config.logging.log_prompts and state.messages is not None
+            else None
+        )
+        storage.record(
+            RequestRecord(
+                request_id=state.request_id,
+                timestamp=state.timestamp,
+                task_type=analysis.task_type if analysis else None,
+                complexity_score=analysis.complexity_score if analysis else None,
+                complexity_tier=analysis.complexity_tier if analysis else None,
+                selected_model=decision.selected_model if decision else None,
+                provider=decision.selected_provider if decision else None,
+                strategy=decision.strategy if decision else None,
+                estimated_cost=decision.estimated_cost if decision else None,
+                usage_based_cost=usage.usage_based_cost if usage else None,
+                actual_cost=usage.actual_cost if usage else None,
+                simulated_cost=None,
+                input_tokens=usage.input_tokens if usage else None,
+                output_tokens=usage.output_tokens if usage else None,
+                latency_ms=(
+                    response.latency_ms
+                    if response
+                    else (time.monotonic() - state.started) * 1000
+                ),
+                success=response is not None,
+                fallback_count=max(0, len(state.attempts) - 1),
+                error_type=type(error).__name__ if error is not None else None,
+                prompt=prompt,
+            )
+        )
+        if self.config.logging.retention_days is not None:
+            cutoff = datetime.now(timezone.utc) - timedelta(
+                days=self.config.logging.retention_days
+            )
+            storage.prune_before(cutoff)
+
+    def _completion(
+        self,
+        state: _ExecutionState,
+        messages: list[ChatMessage] | list[dict[str, str]],
+        *,
+        requires_tool_use: bool,
+        requires_structured_output: bool,
+        requires_multimodal: bool,
+    ) -> CompletionResponse:
         validated, analysis = self._analyze(
             messages,
             requires_tool_use=requires_tool_use,
             requires_structured_output=requires_structured_output,
             requires_multimodal=requires_multimodal,
         )
+        state.messages = validated
+        state.analysis = analysis
         if analysis.requires_tool_use:
             raise NotImplementedError("Tool execution is not yet supported")
         if analysis.requires_multimodal:
@@ -163,8 +278,8 @@ class SmartRouter:
 
         fallback = self.config.router.fallback
         max_attempts = fallback.max_attempts if fallback.enabled else 1
-        deadline = started + self.config.router.request_timeout_seconds
-        attempts: list[ExecutionAttempt] = []
+        deadline = state.started + self.config.router.request_timeout_seconds
+        attempts = state.attempts
         attempted: set[str] = set()
         last_error: RecoverableProviderError | None = None
         for _ in range(max_attempts):
@@ -182,6 +297,7 @@ class SmartRouter:
                 if last_error is None:
                     raise
                 raise last_error
+            state.decision = decision
             model = self.registry.get(decision.selected_model)
             provider = self._provider(model.provider)
             if not provider.supports_model(model):
@@ -221,6 +337,16 @@ class SmartRouter:
                     error_type,
                 )
                 continue
+            except ProviderError as exc:
+                attempts.append(
+                    ExecutionAttempt(
+                        model=model.name,
+                        provider=model.provider,
+                        success=False,
+                        error_type=type(exc).__name__,
+                    )
+                )
+                raise
             attempts.append(
                 ExecutionAttempt(
                     model=model.name, provider=model.provider, success=True
@@ -232,6 +358,7 @@ class SmartRouter:
                 else None
             )
             return CompletionResponse(
+                request_id=state.request_id,
                 content=result.content,
                 model=model.name,
                 provider=model.provider,
@@ -241,8 +368,11 @@ class SmartRouter:
                     output_tokens=result.output_tokens,
                     total_tokens=total,
                     estimated_cost=decision.estimated_cost,
+                    usage_based_cost=estimate_usage_cost(
+                        model, result.input_tokens, result.output_tokens
+                    ),
                 ),
-                latency_ms=(time.monotonic() - started) * 1000,
+                latency_ms=(time.monotonic() - state.started) * 1000,
                 attempts=attempts,
                 execution_metadata={
                     **result.raw_metadata,

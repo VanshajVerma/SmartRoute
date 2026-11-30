@@ -92,6 +92,17 @@ def test_recoverable_error_falls_back_without_logging_sensitive_error(
     assert "private data" not in caplog.text
 
 
+def test_fallback_count_is_persisted(tmp_path: Path) -> None:
+    provider = ScriptedProvider([RecoverableProviderError("temporary"), response()])
+    router = configured_router(provider)
+    router.config.logging.enabled = True
+    router.config.logging.database_path = str(tmp_path / "usage.db")
+    result = router.completion([{"role": "user", "content": "Hello"}])
+    record = router.usage_records()[0]
+    assert record.request_id == result.request_id
+    assert record.fallback_count == 1
+
+
 def test_authentication_errors_are_not_retried() -> None:
     provider = ScriptedProvider([AuthenticationProviderError("bad credentials")])
     with pytest.raises(AuthenticationProviderError):

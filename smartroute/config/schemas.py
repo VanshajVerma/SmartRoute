@@ -91,13 +91,15 @@ class ProviderSettings(BaseModel):
 
 
 class LoggingSettings(BaseModel):
-    """Privacy-conscious storage settings for future tracking."""
+    """Privacy-conscious SQLite storage settings."""
 
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
     backend: Literal["sqlite"] = "sqlite"
     database_path: str = ".smartroute/data.db"
+    log_prompts: bool = False
+    retention_days: int | None = Field(default=None, gt=0)
 
 
 class SmartRouteConfig(BaseModel):

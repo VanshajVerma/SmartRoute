@@ -98,6 +98,7 @@ class Usage(BaseModel):
     output_tokens: int | None = Field(default=None, ge=0)
     total_tokens: int | None = Field(default=None, ge=0)
     estimated_cost: float = Field(ge=0, allow_inf_nan=False)
+    usage_based_cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     actual_cost: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
@@ -113,6 +114,7 @@ class ExecutionAttempt(BaseModel):
 class CompletionResponse(BaseModel):
     """A normalized completion and its routing and execution metadata."""
 
+    request_id: str
     content: str
     model: str
     provider: str
