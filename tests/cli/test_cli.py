@@ -192,6 +192,12 @@ def test_rejects_bad_inputs_and_unsupported_strategies(
     result = invoke("bench", "report", "--input", bad, "-o", out)
     assert result.exit_code != 0 and "SECRET" not in result.output
     assert invoke("config", "validate", "-c", tmp_path / "missing.yaml").exit_code != 0
+    missing = invoke("route", "--dry-run", "hi", "-c", tmp_path / "missing.yaml")
+    assert missing.exit_code != 0 and "smartroute init" in missing.output
+    result = invoke(
+        "bench", "run", "--dataset", tmp_path / "none.jsonl", "-c", EXAMPLE, "-o", out
+    )
+    assert result.exit_code != 0 and "--dataset" in result.output
 
 
 def test_output_refuses_input_overwrite_and_symlinks(

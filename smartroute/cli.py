@@ -74,6 +74,11 @@ def _fail(message: str) -> NoReturn:
 
 
 def _config(path: Path) -> SmartRouter:
+    if not path.exists():
+        _fail(
+            f"Configuration {path} not found. Run 'smartroute init' to create one "
+            "or pass --config PATH (for example configs/example.yaml)."
+        )
     try:
         return SmartRouter(load_config(path))
     except ConfigurationError as exc:
@@ -264,6 +269,8 @@ def _benchmark(
     config: Path, dataset: Path, strategies: list[Strategy], seed: int
 ) -> BenchmarkReport:
     router = _config(config)
+    if not dataset.exists():
+        _fail(f"Dataset {dataset} not found. Pass --dataset PATH to a JSONL file.")
     try:
         data = load_dataset(dataset)
     except (ValueError, ValidationError, OSError, UnicodeError):

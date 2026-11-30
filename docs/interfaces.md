@@ -86,6 +86,6 @@ full OpenAI compatibility.
 
 Completion can invoke a paid provider. Request limits and estimated budgets do
 not guarantee actual charges or a hard wall-clock deadline. Validation-based
-escalation requires an application-supplied Python validator and is not
-available through this HTTP interface. SQLite prompt logging remains disabled
+escalation requires an application-supplied Python validator, so the API
+refuses to start when `router.validation.enabled` is true. SQLite prompt logging remains disabled
 unless explicitly configured and has no automatic secret redaction.

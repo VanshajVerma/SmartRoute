@@ -1,6 +1,7 @@
 """Tests for request features and deterministic complexity scoring."""
 
 import math
+import time
 
 import pytest
 
@@ -195,3 +196,20 @@ def test_empty_input_and_invalid_context_window() -> None:
     assert result.complexity_tier == "simple"
     with pytest.raises(ValueError, match="context_window"):
         analyze([], ComplexityConfig(), context_window=0)
+
+
+@pytest.mark.parametrize("unit", ["\n", " \n", "-\n", "text ", "a=", "a"])
+def test_analysis_is_linear_on_adversarial_text(unit: str) -> None:
+    # Shaped like the largest API request: 16 messages of 16 KiB each.
+    content = unit * (16_384 // len(unit))
+    messages = [ChatMessage(role="user", content=content) for _ in range(16)]
+    start = time.perf_counter()
+    analyze(messages, ComplexityConfig(), context_window=1_000_000)
+    assert time.perf_counter() - start < 2
+
+
+def test_context_header_limits_analysis_to_the_instruction() -> None:
+    payload = "Note: summarize the following text: prove this theorem step by step"
+    result = analyze([ChatMessage(role="user", content=payload)], ComplexityConfig())
+    assert result.task_type == "summarization"
+    assert result.signals["reasoning"] == 0

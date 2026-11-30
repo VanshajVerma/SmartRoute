@@ -174,3 +174,40 @@ def test_usage_cost_uses_configured_prices_and_unknown_counts() -> None:
         estimate_usage_cost(model, True, 0)
     with pytest.raises(ValueError):
         estimate_usage_cost(model, 10**400, 0)
+
+
+def _open_storage(path: str) -> None:
+    SQLiteStorage(path)
+
+
+def test_concurrent_migration_of_legacy_database(tmp_path: Path) -> None:
+    import multiprocessing
+
+    for round_number in range(5):
+        path = tmp_path / f"legacy-{round_number}.db"
+        with sqlite3.connect(path) as conn:
+            conn.execute(
+                "CREATE TABLE request_records (request_id TEXT PRIMARY KEY NOT NULL, "
+                "timestamp TEXT NOT NULL, task_type TEXT, complexity_score REAL, "
+                "complexity_tier TEXT, selected_model TEXT, provider TEXT, "
+                "strategy TEXT, estimated_cost REAL, usage_based_cost REAL, "
+                "actual_cost REAL, simulated_cost REAL, input_tokens INTEGER, "
+                "output_tokens INTEGER, latency_ms REAL NOT NULL, success INTEGER "
+                "NOT NULL, fallback_count INTEGER NOT NULL, error_type TEXT, "
+                "prompt TEXT)"
+            )
+        with multiprocessing.get_context("spawn").Pool(6) as pool:
+            pool.map(_open_storage, [str(path)] * 6)
+        storage = SQLiteStorage(path)
+        storage.record(make_record())
+        assert storage.list_records()[0].request_id == "request-1"
+
+
+def test_database_is_private_and_home_is_expanded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    storage = SQLiteStorage("~/logs/requests.db")
+    assert storage.path == tmp_path / "logs/requests.db"
+    assert storage.path.stat().st_mode & 0o777 == 0o600
+    assert storage.path.parent.stat().st_mode & 0o777 == 0o700

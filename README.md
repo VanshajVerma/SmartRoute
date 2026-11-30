@@ -1,137 +1,119 @@
 # SmartRoute
 
-SmartRoute is an early-stage, open-source Python project for explainable,
-complexity-aware LLM routing and reproducible benchmarking. It currently
-supports deterministic, offline dry-run routing and text completion through
-mock, OpenAI, and Ollama providers, plus offline benchmark simulation and
-replay, a developer CLI, and an authenticated local HTTP API.
+**Send each LLM request to the cheapest model that can handle it, and see why.**
 
-## Installation and development
+SmartRoute scores a prompt's complexity, removes models that can't serve it
+(missing capabilities, too-small context window, blocked provider, over your
+cost or latency limit), and picks the best remaining model for your objective.
+Every decision includes a plain-language explanation.
 
-Requirements: Git, Python 3.12 or newer and
-[uv](https://docs.astral.sh/uv/). Clone the repository to obtain the sample
-configuration and dataset, then install and run the offline quickstart:
+It includes a Python SDK, a CLI, a local HTTP API, and an offline benchmark
+tool (SmartBench) for comparing routing strategies.
+
+> **Status: v0.1.0, early stage.** The test suite runs entirely offline. The
+> OpenAI and Ollama adapters are covered by mocked tests, not live calls.
+> All costs are estimates calculated from the prices in your configuration.
+
+## Quickstart (no API key needed)
+
+You need Python 3.12+ and [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
 git clone https://github.com/VanshajVerma/SmartRoute.git
 cd SmartRoute
 uv sync --locked
 uv run python examples/quickstart.py
-uv run smartroute route --dry-run "Explain binary search" --config configs/example.yaml
-uv run smartroute bench run --config configs/example.yaml --dataset datasets/sample_prompts.jsonl
 ```
 
-For development, also run:
+This uses [`configs/example.yaml`](configs/example.yaml), which defines three
+fake models backed by a built-in mock provider, so nothing leaves your machine.
+
+## Use it from Python
+
+```python
+from smartroute import SmartRouter
+
+router = SmartRouter.from_config("configs/example.yaml")
+messages = [{"role": "user", "content": "Explain binary search."}]
+
+# Preview the decision without calling any model.
+decision = router.route(messages)
+print(decision.selected_model, "-", decision.reason)
+
+# Route and execute.
+response = router.completion(messages)
+print(response.content)
+print(response.usage.estimated_cost)
+```
+
+## Use it from the command line
 
 ```bash
-uv run python -c "import smartroute"
-uv run pytest
-uv run ruff check .
-uv run ruff format --check .
-uv run mypy smartroute
+uv run smartroute analyze "Explain binary search" --config configs/example.yaml
+uv run smartroute route --dry-run "Explain binary search" --config configs/example.yaml
+
+# Compare strategies on the bundled 100-prompt dataset, then open the HTML report.
+uv run smartroute bench compare --strategies static,complexity \
+    --config configs/example.yaml --output comparison.json
+uv run smartroute bench report --input comparison.json --format html
 ```
 
-`uv sync` installs the project in editable mode and includes the development
-dependencies. The checked-in lockfile makes the development environment
-reproducible.
+Run `uv run smartroute --help` to see every command. The CLI never calls a
+model provider.
 
-## Dry-run routing
+## Run the HTTP API
 
-```python
-from smartroute import SmartRouter
-
-router = SmartRouter.from_config("configs/example.yaml")
-decision = router.route([{"role": "user", "content": "Explain binary search."}])
-print(decision.selected_model, decision.reason)
+```bash
+export SMARTROUTE_CONFIG=configs/example.yaml
+export SMARTROUTE_API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+uv run uvicorn smartroute.api:create_app_from_env --factory --host 127.0.0.1 --port 8000
 ```
 
-Dry runs do not contact providers or need API keys. Token counts and costs
-are estimates; the example configuration uses fictional models and prices.
-The heuristic token estimate is not a provider tokenizer and can underestimate
-actual usage; an eligible model may still reject an oversized request.
-The balanced objective prefers the nearest eligible complexity tier at or above
-the request tier, falling back to the highest available lower tier. Cost,
-quality, and latency objectives rank across all eligible tiers.
+Every request needs `Authorization: Bearer $SMARTROUTE_API_KEY`. For example,
+`POST /v1/chat/completions` with `{"model": "auto", "messages": [...]}`
+routes and executes a request. The API supports a small, documented subset of
+the OpenAI API (no streaming or tools), and is meant for local use. See the
+[CLI and API guide](docs/interfaces.md).
 
-## Completion
+## Use real models
 
-The bundled configuration uses a deterministic mock provider:
+1. Copy [`configs/openai.example.yaml`](configs/openai.example.yaml) and check
+   the model IDs and prices against your provider's current price list.
+2. Export your key: `export OPENAI_API_KEY=sk-...`. Never put keys in YAML.
+3. Point the router, CLI (`--config`), or API (`SMARTROUTE_CONFIG`) at your
+   file.
 
-```python
-from smartroute import SmartRouter
+For local models, see [Ollama setup](docs/providers.md).
 
-router = SmartRouter.from_config("configs/example.yaml")
-response = router.completion([{"role": "user", "content": "Hello"}])
-print(response.content, response.routing.reason, response.usage.estimated_cost)
-```
+## How routing works
 
-For requests with multiple attempts, `response.usage` describes the selected
-response; `response.aggregate_usage` and `response.attempts` describe the
-whole request. Unknown usage remains unknown rather than being treated as zero.
+1. **Analyze:** estimate tokens and score complexity from reasoning, coding,
+   context, and structure signals.
+2. **Filter:** drop disabled models and any model without the required
+   capabilities or context window, or that breaks a provider, cost, or latency
+   limit.
+3. **Select:** pick a model by objective (`balanced`, `cost`, `quality`, or
+   `latency`) with deterministic tie-breaking.
+4. **Execute (optional):** call the provider. Optional fallback to another
+   model on a temporary failure, and optional escalation to a stronger model
+   when your validator rejects an answer.
 
-For OpenAI, declare an `openai` provider with an `api_key_env` containing the
-environment-variable name and provide model metadata and current prices; never
-put the key itself in YAML. Ollama uses an OpenAI-compatible local endpoint.
-Execution only supports text messages; tool calls and multimodal payloads are
-not yet supported. Structured-output execution supports JSON-object mode, not
-YAML, XML, CSV, or application-schema validation. When JSON is requested
-without mentioning it in the messages, SmartRoute adds a system instruction
-and includes it in routing estimates. Pre-execution cost is an estimate, not
-actual spending. Fallbacks are disabled by default; when enabled, only
-recoverable failures are retried against other eligible models, within the
-configured attempt limit. Each attempt receives the remaining request-timeout
-budget; the underlying HTTP client's timeout is not a hard wall-clock deadline.
+Fallback, escalation, request logging, and quality history are all **off by
+default**. Prompts are never stored unless you opt in.
 
-## Usage tracking
+## Documentation
 
-SQLite tracking is disabled by default. To enable it, set `logging.enabled`
-and optionally `logging.database_path` in the YAML configuration; use
-`router.usage_records()` to inspect persisted successes and failures. Records
-contain a request ID, selection metadata, latency, and usage where available.
-Prompt text and provider error messages are not stored by default.
-`logging.retention_days` optionally removes older records on subsequent writes.
-Storage errors are propagated, including errors after a provider call has
-already completed; retrying the request can therefore incur additional costs.
+| Topic | Guide |
+| --- | --- |
+| Configuration reference | [docs/configuration.md](docs/configuration.md) |
+| Routing, quality history, and escalation | [docs/routing-strategies.md](docs/routing-strategies.md) |
+| Providers (OpenAI, Ollama) and execution | [docs/providers.md](docs/providers.md) |
+| CLI and HTTP API, including security | [docs/interfaces.md](docs/interfaces.md) |
+| Benchmark methodology | [docs/benchmarking.md](docs/benchmarking.md) |
+| Sample benchmark results (simulated) | [docs/benchmark-results.md](docs/benchmark-results.md) |
+| Architecture | [docs/architecture.md](docs/architecture.md) |
+| Contributing and releasing | [CONTRIBUTING.md](CONTRIBUTING.md), [docs/releasing.md](docs/releasing.md) |
 
-The pre-execution estimate and usage-based cost (calculated using reported
-tokens and configured prices) are estimates, not an invoice. `actual_cost`
-remains unknown unless a provider reports it. Only enable `logging.log_prompts`
-if storing full message contents is appropriate; no automatic secret redaction
-is provided, so never put credentials in prompts.
+## License
 
-## SmartBench
-
-The bundled 100-prompt dataset supports reproducible offline strategy
-comparisons, with optional replay of separately supplied observations.
-Simulation costs are estimates and do not measure quality or live latency.
-See [benchmarking methodology and usage](docs/benchmarking.md) and
-[illustrative, reproducible simulation results](docs/benchmark-results.md).
-
-## CLI and HTTP API
-
-The CLI can initialize an offline mock configuration, inspect models, analyze
-prompts, preview routing, and run offline benchmarks. The HTTP API reuses the
-same router and requires an explicit configuration and bearer key. See the
-[CLI and API guide](docs/interfaces.md) for commands, the supported
-OpenAI-compatible subset, and local deployment security.
-
-## Configuration
-
-[`configs/example.yaml`](configs/example.yaml) is a working offline example.
-Model identifiers and policies are examples, not recommendations. For live
-integrations, credentials belong in environment variables, never in the YAML
-file; see [`.env.example`](.env.example). No API keys are needed for the checks.
-
-## Architecture and roadmap
-
-The package separates request analysis, complexity scoring, model metadata,
-selection, configuration, provider execution, and usage tracking. SmartBench
-reuses the core routing and registry components.
-
-See the [architecture](docs/architecture.md),
-[configuration](docs/configuration.md), and
-[routing strategies](docs/routing-strategies.md) documentation. See also
-[provider integration](docs/providers.md),
-[contributing](CONTRIBUTING.md), and [release preparation](docs/releasing.md).
-
-The project is licensed under the [MIT License](LICENSE).
+[MIT](LICENSE)

@@ -6,7 +6,9 @@ with fictional model IDs and prices.
 
 Each model declares a unique `name`, provider, provider model ID (`model`),
 complexity `tier`, input and output prices per million tokens, context window,
-capabilities, and an optional `enabled` flag. Model prices must use a consistent
+capabilities, and an optional `enabled` flag. The provider must be `mock`,
+`openai`, or `ollama`, unless you pass a custom adapter with
+`SmartRouter(config, providers={"name": adapter})`. Model prices must use a consistent
 currency and be maintained by the operator. Recognized capability names include
 `tool_use`, `structured_output`, and `multimodal`; selection can consider these
 even where provider execution does not yet support the corresponding payload.
@@ -42,3 +44,12 @@ The loader rejects malformed YAML, unknown fields, invalid thresholds or
 weights, duplicate model names, and undeclared provider references. An eligible
 selection is not guaranteed: missing capabilities, restrictive limits, or
 unknown latency can leave no eligible models.
+
+## Request logging
+
+With `logging.enabled: true`, each request (success or failure) is written to
+`logging.database_path` (`~` is expanded; the file is created with owner-only
+permissions and uses SQLite WAL mode). Read records with
+`router.usage_records()`. If a record cannot be written after execution, a
+warning naming only the exception type is logged and the response or original
+error is still returned, so a logging problem never discards a paid response.

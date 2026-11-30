@@ -41,3 +41,26 @@ def test_quality_history_and_escalation_work_together(tmp_path: Path) -> None:
     assert len(record.attempts) == 2
     assert record.total_estimated_cost == response.aggregate_usage.estimated_cost
     assert record.prompt is None
+
+
+def test_routing_reads_history_while_an_evaluator_holds_the_write_lock(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+    import time
+
+    config = load_config(CONFIG)
+    config.router.quality_history.enabled = True
+    config.router.quality_history.database_path = str(tmp_path / "quality.db")
+    router = SmartRouter(config)
+    messages = [{"role": "user", "content": "hello"}]
+    router.route(messages)
+    writer = sqlite3.connect(tmp_path / "quality.db", isolation_level=None)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        start = time.perf_counter()
+        router.route(messages)
+        assert time.perf_counter() - start < 1
+    finally:
+        writer.execute("ROLLBACK")
+        writer.close()

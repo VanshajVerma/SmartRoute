@@ -8,14 +8,15 @@ from smartroute.core.complexity import complexity_tier, score_complexity
 from smartroute.core.schemas import ChatMessage, ComplexityConfig, RequestAnalysis
 
 _TOKEN_PARTS = re.compile(r"\w+|[^\w\s]", re.UNICODE)
-_CONTEXT_HEADER = re.compile(
-    r"^.*?\b(?:following|article|document|text|code|passage|content|data|"
-    r"transcript|context)\b[^:\n]*:",
+# Line-start patterns use [ \t]* rather than \s* so newline runs stay linear.
+_CONTEXT_KEYWORD = re.compile(
+    r"\b(?:following|article|document|text|code|passage|content|data|"
+    r"transcript|context)\b",
     re.IGNORECASE,
 )
 _CODE = re.compile(
-    r"```|^\s*(?:def |class |import |from \S+ import |SELECT .+ FROM )"
-    r"|\b\w+\([^()\n]*\)|(?:^|\n)\s*\w+\s*=\s*[^=\n]+",
+    r"```|^[ \t]*(?:def |class |import |from \S+ import |SELECT .+ FROM )"
+    r"|\b\w+\([^()\n]*\)|^[ \t]*\w+[ \t]*=[ \t]*[^=\n]+",
     re.IGNORECASE | re.MULTILINE,
 )
 _CODING = re.compile(
@@ -72,7 +73,7 @@ _MULTIMODAL = re.compile(
 _CONSTRAINT = re.compile(
     r"\b(?:must|must not|do not|never|ensure|only|at least|at most|"
     r"no more than|exactly|without|requires?|constraints?|dependencies|"
-    r"dependent on)\b|^\s*(?:\d+[.)]|[-*])\s+",
+    r"dependent on)\b|^[ \t]*(?:\d+[.)]|[-*])[ \t]+",
     re.IGNORECASE | re.MULTILINE,
 )
 _STRUCTURED_FORMATS: dict[str, Literal["json", "yaml", "xml", "csv"]] = {
@@ -118,9 +119,12 @@ def analyze(
     )
     full_request = messages[last_user].content if last_user is not None else ""
     request = full_request
-    header = _CONTEXT_HEADER.match(full_request)
-    if header:
-        request = header.group()
+    first_line = full_request.split("\n", 1)[0]
+    keyword = _CONTEXT_KEYWORD.search(first_line)
+    colon = first_line.find(":", keyword.end()) if keyword else -1
+    if colon >= 0:
+        # "Summarize the following text: <payload>" analyzes only the instruction.
+        request = first_line[: colon + 1]
     instructions = "\n".join(
         [message.content for message in messages if message.role == "system"]
         + [full_request]

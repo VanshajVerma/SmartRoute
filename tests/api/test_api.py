@@ -440,3 +440,32 @@ def test_body_timeout_and_concurrency_limits(monkeypatch: pytest.MonkeyPatch) ->
         assert all(result[0]["status"] == 408 for result in results[:32])
 
     asyncio.run(run())
+
+
+def test_ordinary_prompts_with_capability_keywords_complete(
+    api: tuple[TestClient, SmartRouter, RecordingProvider],
+) -> None:
+    client, _, provider = api
+    for content in (
+        "Generate a Python CSV parser function",
+        "Explain how to use the API for pagination",
+        "Describe how image compression works",
+        "How do I run the script at boot on Linux?",
+        "Return the answer as XML",
+    ):
+        body = {"model": "auto", "messages": [{"role": "user", "content": content}]}
+        response = client.post("/v1/chat/completions", headers=HEADERS, json=body)
+        assert response.status_code == 200, (content, response.json())
+    assert len(provider.calls) == 5
+
+
+def test_lowercase_bearer_scheme_and_validation_config(
+    api: tuple[TestClient, SmartRouter, RecordingProvider],
+) -> None:
+    client, _, _ = api
+    lower = {"Authorization": f"bearer {KEY}"}
+    assert client.get("/health", headers=lower).status_code == 200
+    config = load_config(CONFIG)
+    config.router.validation.enabled = True
+    with pytest.raises(ValueError, match="validation"):
+        create_app(config=config, api_key=KEY)

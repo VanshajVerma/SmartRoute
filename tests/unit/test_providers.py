@@ -163,7 +163,7 @@ def test_openai_compatible_execution(
     assert body.get("response_format") == (
         {"type": "json_object"} if structured else None
     )
-    assert calls[0]["timeout"] == 2.5
+    assert request.extensions["timeout"]["read"] == 2.5
     assert calls[0]["max_retries"] == 0
     assert request.headers["authorization"] == (
         "Bearer sensitive-key" if provider_kind == "openai" else "Bearer ollama"
@@ -379,4 +379,71 @@ def test_unexpected_errors_are_not_swallowed(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(openai, "OpenAI", broken_client)
     monkeypatch.setenv("OPENAI_API_KEY", "key")
     with pytest.raises(RuntimeError, match="bug"):
+        OpenAIProvider().completion(model(), MESSAGES, max_output_tokens=1, timeout=1)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        httpx.Response(
+            200, text="<html>proxy</html>", headers={"content-type": "text/html"}
+        ),
+        httpx.Response(200, json=[1, 2]),
+        httpx.Response(
+            200, content=b"{not json", headers={"content-type": "application/json"}
+        ),
+    ],
+)
+def test_malformed_success_responses_are_recoverable(
+    monkeypatch: pytest.MonkeyPatch, reply: httpx.Response
+) -> None:
+    offline_client(monkeypatch, lambda req: reply)
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    with pytest.raises(RecoverableProviderError, match="malformed"):
+        OpenAIProvider().completion(model(), MESSAGES, max_output_tokens=1, timeout=1)
+
+
+def test_filtered_and_truncated_json_are_not_successes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    filtered = response_json(content="")
+    filtered["choices"][0]["finish_reason"] = "content_filter"
+    truncated = response_json(content='{"a": "tru')
+    truncated["choices"][0]["finish_reason"] = "length"
+    replies = iter([filtered, truncated])
+    offline_client(monkeypatch, lambda req: httpx.Response(200, json=next(replies)))
+    provider = OpenAIProvider()
+    with pytest.raises(RecoverableProviderError, match="filtered"):
+        provider.completion(model(), MESSAGES, max_output_tokens=1, timeout=1)
+    with pytest.raises(ProviderError, match="truncated"):
+        provider.completion(
+            model(),
+            MESSAGES,
+            max_output_tokens=1,
+            timeout=1,
+            requires_structured_output=True,
+        )
+
+
+def test_client_is_reused_across_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = offline_client(
+        monkeypatch, lambda req: httpx.Response(200, json=response_json())
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    provider = OpenAIProvider()
+    for _ in range(3):
+        provider.completion(model(), MESSAGES, max_output_tokens=1, timeout=1)
+    assert len(calls) == 1
+    provider.close()
+
+
+def test_content_filter_with_null_content_is_recoverable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = response_json(content=None)
+    data["choices"][0]["finish_reason"] = "content_filter"
+    offline_client(monkeypatch, lambda req: httpx.Response(200, json=data))
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    with pytest.raises(RecoverableProviderError, match="filtered"):
         OpenAIProvider().completion(model(), MESSAGES, max_output_tokens=1, timeout=1)

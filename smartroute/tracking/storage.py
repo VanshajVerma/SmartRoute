@@ -6,6 +6,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
+from smartroute.tracking._sqlite import connect, initialize, prepare_database
 from smartroute.tracking.usage import RequestRecord, _utc_datetime
 
 
@@ -17,16 +18,10 @@ class SQLiteStorage:
     """
 
     def __init__(self, path: str | Path) -> None:
-        if (
-            not isinstance(path, (str, Path))
-            or not str(path)
-            or str(path) == ":memory:"
-        ):
-            raise ValueError("A persistent SQLite database path is required")
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.path)) as conn, conn:
-            conn.execute(
+        self.path = prepare_database(path)
+        initialize(
+            self.path,
+            [
                 """
                 CREATE TABLE IF NOT EXISTS request_records (
                     request_id TEXT PRIMARY KEY NOT NULL,
@@ -49,21 +44,18 @@ class SQLiteStorage:
                     error_type TEXT,
                     prompt TEXT
                 )
-                """
-            )
-            columns = {
-                row[1] for row in conn.execute("PRAGMA table_info(request_records)")
-            }
-            for name, definition in (
-                ("attempts_json", "TEXT NOT NULL DEFAULT '[]'"),
-                ("total_estimated_cost", "REAL"),
-                ("total_usage_based_cost", "REAL"),
-                ("validation_status", "TEXT"),
-            ):
-                if name not in columns:
-                    conn.execute(
-                        f"ALTER TABLE request_records ADD COLUMN {name} {definition}"
-                    )
+                """,
+                "CREATE INDEX IF NOT EXISTS request_records_timestamp "
+                "ON request_records (timestamp)",
+            ],
+            table="request_records",
+            columns={
+                "attempts_json": "TEXT NOT NULL DEFAULT '[]'",
+                "total_estimated_cost": "REAL",
+                "total_usage_based_cost": "REAL",
+                "validation_status": "TEXT",
+            },
+        )
 
     def record(self, record: RequestRecord) -> None:
         """Insert a validated record; duplicate request IDs raise IntegrityError."""
@@ -73,7 +65,7 @@ class SQLiteStorage:
         data = validated.model_dump()
         data["timestamp"] = validated.timestamp.isoformat(timespec="microseconds")
         data["attempts_json"] = json.dumps(data.pop("attempts"))
-        with closing(sqlite3.connect(self.path)) as conn, conn:
+        with closing(connect(self.path)) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO request_records (
@@ -97,7 +89,7 @@ class SQLiteStorage:
 
     def list_records(self) -> list[RequestRecord]:
         """Return all records ordered by timestamp and request ID."""
-        with closing(sqlite3.connect(self.path)) as conn:
+        with closing(connect(self.path)) as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT * FROM request_records ORDER BY timestamp, request_id"
@@ -115,7 +107,7 @@ class SQLiteStorage:
     def prune_before(self, cutoff: datetime) -> int:
         """Delete records strictly before cutoff and return the number deleted."""
         timestamp = _utc_datetime(cutoff).isoformat(timespec="microseconds")
-        with closing(sqlite3.connect(self.path)) as conn, conn:
+        with closing(connect(self.path)) as conn, conn:
             cursor = conn.execute(
                 "DELETE FROM request_records WHERE timestamp < ?", (timestamp,)
             )

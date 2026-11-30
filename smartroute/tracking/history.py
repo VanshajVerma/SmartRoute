@@ -1,6 +1,5 @@
 """Explicit evaluator-derived quality observations, persisted independently."""
 
-import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -10,6 +9,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from smartroute.tracking._sqlite import connect, initialize, prepare_database
 from smartroute.tracking.usage import _utc_datetime
 
 QualityMethod = Literal[
@@ -63,17 +63,12 @@ class SQLiteQualityHistory:
     """Store evaluations in a persistent SQLite database, with no policy updates."""
 
     def __init__(self, path: str | Path) -> None:
-        if (
-            not isinstance(path, (str, Path))
-            or not str(path)
-            or str(path) == ":memory:"
-            or str(path).startswith("file:")
-        ):
+        if isinstance(path, str) and path.startswith("file:"):
             raise ValueError("A persistent SQLite database path is required")
-        self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self.path)) as conn, conn:
-            conn.execute(
+        self.path = prepare_database(path)
+        initialize(
+            self.path,
+            [
                 """
                 CREATE TABLE IF NOT EXISTS quality_observations (
                     observation_id TEXT PRIMARY KEY NOT NULL,
@@ -89,14 +84,14 @@ class SQLiteQualityHistory:
                     ),
                     timestamp TEXT NOT NULL
                 )
-                """
-            )
-            conn.execute(
+                """,
                 """
                 CREATE INDEX IF NOT EXISTS quality_observations_task_model
                 ON quality_observations (task_type, provider, model_id)
-                """
-            )
+                """,
+            ],
+            table="quality_observations",
+        )
 
     def record(self, observation: QualityObservation) -> None:
         """Insert an observation; duplicate IDs raise sqlite3.IntegrityError."""
@@ -105,7 +100,7 @@ class SQLiteQualityHistory:
         validated = QualityObservation.model_validate(observation.model_dump())
         data = validated.model_dump()
         data["timestamp"] = validated.timestamp.isoformat(timespec="microseconds")
-        with closing(sqlite3.connect(self.path)) as conn, conn:
+        with closing(connect(self.path)) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO quality_observations (
@@ -125,7 +120,7 @@ class SQLiteQualityHistory:
             raise TypeError("task_type must be a string")
         if not task_type.strip():
             raise ValueError("task_type must not be blank")
-        with closing(sqlite3.connect(self.path)) as conn:
+        with closing(connect(self.path)) as conn:
             rows = conn.execute(
                 """
                 SELECT a.provider, a.model_id, a.mean_quality, a.sample_count,
@@ -161,7 +156,7 @@ class SQLiteQualityHistory:
     def prune_before(self, cutoff: datetime) -> int:
         """Delete observations strictly older than the aware cutoff."""
         timestamp = _utc_datetime(cutoff).isoformat(timespec="microseconds")
-        with closing(sqlite3.connect(self.path)) as conn, conn:
+        with closing(connect(self.path)) as conn, conn:
             cursor = conn.execute(
                 "DELETE FROM quality_observations WHERE timestamp < ?", (timestamp,)
             )

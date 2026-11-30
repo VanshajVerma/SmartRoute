@@ -85,7 +85,7 @@ class _Guard:
         if (
             len(auth) != 1
             or len(auth[0]) > 1024
-            or not auth[0].startswith(b"Bearer ")
+            or auth[0][:7].lower() != b"bearer "
             or not hmac.compare_digest(auth[0][7:], self.key)
         ):
             response = _error(401, "unauthorized", "Authentication required.")
@@ -101,6 +101,7 @@ class _Guard:
             return
         status = 500
         started = False
+        disconnected = False
 
         async def send_counted(message: Message) -> None:
             nonlocal status, started
@@ -136,6 +137,7 @@ class _Guard:
                 )
                 return
             if body is None:
+                disconnected = True
                 return
             delivered = False
 
@@ -159,9 +161,10 @@ class _Guard:
         finally:
             with self.state.lock:
                 self.state.in_flight -= 1
-                self.state.requests += 1
-                if status >= 400:
-                    self.state.errors += 1
+                if not disconnected:
+                    self.state.requests += 1
+                    if status >= 400:
+                        self.state.errors += 1
 
 
 class _InputMessage(BaseModel):
@@ -227,6 +230,11 @@ def create_app(
     output_tokens = active_router.config.router.constraints.expected_output_tokens
     if not 1 <= output_tokens <= _MAX_OUTPUT_TOKENS:
         raise ValueError("Configured output token limit must be between 1 and 4096")
+    if active_router.config.router.validation.enabled:
+        raise ValueError(
+            "router.validation requires a Python validator and is not available "
+            "over HTTP; disable it in the API configuration"
+        )
 
     state = _HTTPState()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)

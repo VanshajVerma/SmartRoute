@@ -11,6 +11,15 @@ context, dependency, and structural signals using configurable weights. Its
 simple and medium thresholds are inclusive upper bounds; context length is
 only one signal and does not by itself establish task difficulty.
 
+Capabilities come from two sources. Flags you pass (`requires_tool_use`,
+`requires_structured_output`, `requires_multimodal`) are hard requirements.
+Keyword hints the analyzer infers from the prompt (for example "return JSON" or
+"describe this image") are preferences: they filter models normally, but if no
+model satisfies them SmartRoute retries without them and says so in the
+decision reason. Execution refuses only explicit tool, multimodal, or non-JSON
+structured-output requirements; a prompt that merely mentions an API, an image,
+or XML is answered as text.
+
 The balanced objective first picks the nearest eligible complexity tier at
 or above the analyzed tier, or the highest eligible lower tier when none is
 available. Within that tier, it balances known quality, estimated cost and

@@ -4,12 +4,13 @@ import json
 import logging
 import math
 import sys
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from pydantic import TypeAdapter
@@ -45,9 +46,13 @@ from smartroute.tracking.cost import estimate_usage_cost
 from smartroute.tracking.storage import SQLiteStorage
 from smartroute.tracking.usage import RequestRecord
 
+if TYPE_CHECKING:
+    from smartroute.tracking.history import SQLiteQualityHistory
+
 _messages_adapter = TypeAdapter(list[ChatMessage])
 logger = logging.getLogger(__name__)
 _TIERS = {"simple": 0, "medium": 1, "complex": 2}
+_BUILTIN_PROVIDERS = frozenset({"mock", "openai", "ollama"})
 
 
 @dataclass
@@ -76,7 +81,20 @@ class SmartRouter:
         self.config = config
         self.registry = ModelRegistry(config.models)
         self._providers = dict(providers or {})
+        unknown = sorted(
+            {model.provider for model in config.models}
+            - _BUILTIN_PROVIDERS
+            - self._providers.keys()
+        )
+        if unknown:
+            raise ConfigurationError(
+                f"No provider adapter for: {', '.join(unknown)}. Built-in adapters "
+                f"are {', '.join(sorted(_BUILTIN_PROVIDERS))}; pass others via "
+                "SmartRouter(config, providers={...})."
+            )
         self._storage: SQLiteStorage | None = None
+        self._history_store: SQLiteQualityHistory | None = None
+        self._lock = threading.Lock()
 
     @classmethod
     def from_config(cls, path: str | Path) -> "SmartRouter":
@@ -106,6 +124,11 @@ class SmartRouter:
             history=self._history(analysis, policy),
             model_override=model_override,
             policy=policy,
+            explicit=(
+                requires_tool_use,
+                requires_structured_output,
+                requires_multimodal,
+            ),
         )
 
     def _analyze(
@@ -129,7 +152,7 @@ class SmartRouter:
             requires_multimodal=requires_multimodal,
         )
         if (
-            analysis.requires_structured_output
+            requires_structured_output
             and analysis.structured_format is None
             and not any("json" in message.content.lower() for message in validated)
         ):
@@ -155,17 +178,47 @@ class SmartRouter:
         model_override: str | None = None,
         constraints: RoutingConstraints | None = None,
         policy: RouterSettings | None = None,
+        explicit: tuple[bool, bool, bool] | None = None,
     ) -> RoutingDecision:
         policy = policy or self.config.router
-        return select_model(
-            analysis,
-            registry,
-            constraints if constraints is not None else policy.constraints,
-            objective=policy.objective,
-            weights=(policy.weights if policy.objective == "balanced" else None),
-            quality_history=history,
-            model_override=model_override,
-        )
+        active = constraints if constraints is not None else policy.constraints
+
+        def select(candidate: RequestAnalysis) -> RoutingDecision:
+            return select_model(
+                candidate,
+                registry,
+                active,
+                objective=policy.objective,
+                weights=(policy.weights if policy.objective == "balanced" else None),
+                quality_history=history,
+                model_override=model_override,
+            )
+
+        try:
+            return select(analysis)
+        except NoEligibleModelError:
+            if explicit is None:
+                raise
+            # Keyword-inferred capabilities are hints. If they eliminate every
+            # model, retry with only the requirements the caller set explicitly.
+            tool, structured, multimodal = explicit
+            relaxed = analysis.model_copy(
+                update={
+                    "requires_tool_use": tool,
+                    "requires_structured_output": structured,
+                    "requires_multimodal": multimodal,
+                }
+            )
+            if relaxed == analysis:
+                raise
+            decision = select(relaxed)
+            return decision.model_copy(
+                update={
+                    "reason": decision.reason
+                    + " Inferred capability hints were ignored because no model"
+                    " satisfied them."
+                }
+            )
 
     def _history(
         self, analysis: RequestAnalysis, policy: RouterSettings
@@ -175,7 +228,13 @@ class SmartRouter:
             return None
         from smartroute.tracking.history import SQLiteQualityHistory
 
-        return SQLiteQualityHistory(settings.database_path).lookup(analysis.task_type)
+        # Reuse the store so schema setup (which takes a write lock) runs once.
+        with self._lock:
+            store = self._history_store
+            if store is None or store.path != Path(settings.database_path).expanduser():
+                store = SQLiteQualityHistory(settings.database_path)
+                self._history_store = store
+        return store.lookup(analysis.task_type)
 
     def _provider(self, name: str) -> BaseProvider:
         if name in self._providers:
@@ -235,12 +294,19 @@ class SmartRouter:
         finally:
             if storage is not None:
                 error = sys.exception() if state.response is None else None
-                self._record_execution(storage, state, error)
+                try:
+                    self._record_execution(storage, state, error)
+                except Exception as exc:
+                    # Never replace a paid response or the original error.
+                    logger.warning(
+                        "Request record was not saved: %s", type(exc).__name__
+                    )
 
     def _get_storage(self) -> SQLiteStorage:
-        if self._storage is None:
-            self._storage = SQLiteStorage(self.config.logging.database_path)
-        return self._storage
+        with self._lock:
+            if self._storage is None:
+                self._storage = SQLiteStorage(self.config.logging.database_path)
+            return self._storage
 
     def usage_records(self) -> list[RequestRecord]:
         """Return persisted request records when tracking is enabled."""
@@ -336,14 +402,21 @@ class SmartRouter:
         )
         state.messages = validated
         state.analysis = analysis
-        if analysis.requires_tool_use:
+        # Analyzer keyword signals guide routing only; a text prompt that mentions
+        # tools, images, or XML is still answerable as text. Refuse only explicit
+        # requirements that execution cannot honor.
+        if requires_tool_use:
             raise NotImplementedError("Tool execution is not yet supported")
-        if analysis.requires_multimodal:
+        if requires_multimodal:
             raise NotImplementedError("Multimodal execution is not yet supported")
-        if analysis.structured_format not in {None, "json"}:
+        if requires_structured_output and analysis.structured_format not in {
+            None,
+            "json",
+        }:
             raise NotImplementedError(
                 "Only JSON-object structured output is supported for execution"
             )
+        json_mode = requires_structured_output or analysis.structured_format == "json"
         max_output = policy.constraints.expected_output_tokens
         if max_output == 0:
             raise ValueError("expected_output_tokens must be positive for execution")
@@ -387,6 +460,11 @@ class SmartRouter:
                     model_override=model_override,
                     constraints=constraints,
                     policy=policy,
+                    explicit=(
+                        requires_tool_use,
+                        requires_structured_output,
+                        requires_multimodal,
+                    ),
                 )
             except NoEligibleModelError:
                 if last_error is not None:
@@ -441,7 +519,11 @@ class SmartRouter:
                     validated,
                     max_output_tokens=max_output,
                     timeout=remaining,
-                    requires_structured_output=analysis.requires_structured_output,
+                    requires_structured_output=json_mode
+                    and (
+                        requires_structured_output
+                        or "structured_output" in model.capabilities
+                    ),
                 )
                 returned = True
             except RecoverableProviderError as exc:

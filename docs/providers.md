@@ -1,24 +1,56 @@
-# Provider integration
+# Providers and execution
 
-The bundled configuration uses the deterministic mock provider and needs no
-network or credentials. `SmartRouter.route()` is always an offline preview;
-`SmartRouter.completion()` invokes the selected provider.
+`SmartRouter.route()` only previews a decision and never contacts a provider.
+`SmartRouter.completion()` calls the selected provider.
 
-OpenAI execution requires a model entry with `provider: openai` and a matching
-`providers.openai` configuration. Set `api_key_env` to the **name** of an
-environment variable containing the credential (the default name is
-`OPENAI_API_KEY`). Do not put its value in YAML, prompts, logs, or source
-control. Verify the configured model ID, context window, capabilities, and
-prices against the provider before use.
+## Mock
 
-Ollama execution requires a model entry with `provider: ollama` and
-`providers.ollama`. The default endpoint is `http://localhost:11434/v1`;
-`base_url` can override it. The model must already be available to Ollama.
+The `mock` provider returns deterministic text and needs no network or
+credentials. [`configs/example.yaml`](../configs/example.yaml) uses it.
 
-Provider execution supports text messages and JSON-object mode; tools,
-multimodal content, and streaming are not supported. Authentication errors
-and invalid requests do not trigger fallback. When explicitly enabled,
-fallback only retries recoverable errors against eligible models and stays
-within configured attempt and estimated-budget limits. Estimates and per-I/O
-timeouts do not guarantee charges or a hard wall-clock deadline. No live
-provider is contacted by the project's tests.
+## OpenAI
+
+Start from [`configs/openai.example.yaml`](../configs/openai.example.yaml).
+Each model needs `provider: openai`, and the file needs a `providers.openai`
+entry. `api_key_env` is the **name** of the environment variable that holds the
+key (default `OPENAI_API_KEY`). Never put the key itself in YAML, prompts,
+logs, or source control. Check the model IDs, context windows, capabilities,
+and prices against OpenAI's current documentation. SmartRoute uses the prices
+only for estimates.
+
+`base_url` may point at another OpenAI-compatible endpoint. It must be an HTTP(S)
+URL without embedded credentials or a query string.
+
+## Ollama
+
+Use `provider: ollama` and declare `providers.ollama`. The default endpoint is
+`http://localhost:11434/v1`; set `base_url` to override it. Pull the model in
+Ollama first (for example `ollama pull llama3.2`) and use its name as `model`.
+Set prices to `0` if you only want routing by tier and capability.
+
+## What execution supports
+
+- Text messages with `system`, `user`, and `assistant` roles.
+- JSON-object mode via `requires_structured_output=True`. If no message
+  mentions JSON, SmartRoute adds a system instruction asking for a JSON object
+  and includes it in routing estimates. Output is not validated against a schema.
+- Not supported: tool calls, images/audio, and streaming.
+
+## Usage and cost
+
+`response.usage` describes the returned response. With fallback or escalation,
+`response.aggregate_usage` and `response.attempts` cover the whole request.
+Unknown token counts or costs stay `None` and are never treated as zero. Costs
+come from configured prices and are estimates, not invoices.
+
+## Failures, fallback, and timeouts
+
+Authentication errors and invalid requests never trigger fallback. When
+`router.fallback.enabled` is true, only temporary failures (rate limits,
+timeouts, 5xx, unavailable model) are retried on another eligible model.
+Retries respect provider restrictions, attempt limits, and the estimated cost
+cap. Each attempt gets the time remaining in `router.request_timeout_seconds`,
+but the HTTP client enforces timeouts per I/O operation, so this is not a hard
+wall-clock deadline.
+
+The project's tests mock all providers; they make no live calls.

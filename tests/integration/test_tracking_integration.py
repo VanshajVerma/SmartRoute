@@ -100,3 +100,24 @@ def test_dry_run_never_creates_database(tmp_path: Path) -> None:
     router = tracked_router(tmp_path)
     router.route([{"role": "user", "content": "Hello"}])
     assert not Path(router.config.logging.database_path).exists()
+
+
+def test_record_failure_never_replaces_response_or_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from smartroute.tracking.storage import SQLiteStorage
+
+    def locked(*args: object, **kwargs: object) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(SQLiteStorage, "record", locked)
+    result = tracked_router(tmp_path).completion([{"role": "user", "content": "hi"}])
+    assert result.content
+    assert "OperationalError" in caplog.text and "locked" not in caplog.text
+    provider = MockProvider(error=AuthenticationProviderError("denied"))
+    with pytest.raises(AuthenticationProviderError):
+        tracked_router(tmp_path, provider).completion(
+            [{"role": "user", "content": "hi"}]
+        )

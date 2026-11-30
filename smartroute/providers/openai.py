@@ -1,13 +1,15 @@
 """OpenAI-compatible synchronous text completions."""
 
+import json
 import os
+import threading
 from time import perf_counter
 from typing import TypedDict
 from urllib.parse import urlsplit
 
 import openai
 from openai.types import CompletionUsage
-from openai.types.chat import ChatCompletionMessageParam
+from openai.types.chat import ChatCompletion, ChatCompletionMessageParam
 
 from smartroute.core.schemas import ChatMessage
 from smartroute.models.metadata import ModelMetadata
@@ -61,6 +63,9 @@ class OpenAIProvider(BaseProvider):
                     "base_url must be an HTTP(S) URL without credentials or query"
                 )
         self.base_url = base_url
+        self._client: openai.OpenAI | None = None
+        self._client_key: str | None = None
+        self._lock = threading.Lock()
 
     def supports_model(self, model: ModelMetadata) -> bool:
         return model.provider == self.provider_name
@@ -70,6 +75,24 @@ class OpenAIProvider(BaseProvider):
         if not key or not key.strip():
             raise AuthenticationProviderError("Provider API key is missing")
         return key
+
+    def _get_client(self, key: str) -> openai.OpenAI:
+        # One pooled client per key; per-request timeouts are passed to create().
+        with self._lock:
+            if self._client is None or self._client_key != key:
+                self._client = openai.OpenAI(
+                    api_key=key, base_url=self.base_url, max_retries=0
+                )
+                self._client_key = key
+            return self._client
+
+    def close(self) -> None:
+        """Release pooled HTTP connections."""
+        with self._lock:
+            if self._client is not None:
+                self._client.close()
+            self._client = None
+            self._client_key = None
 
     def _output_token_args(self, max_output_tokens: int) -> _OutputTokenArgs:
         return {"max_completion_tokens": max_output_tokens}
@@ -104,23 +127,18 @@ class OpenAIProvider(BaseProvider):
         }
         output_args = self._output_token_args(max_output_tokens)
         start = perf_counter()
+        client = self._get_client(key)
         try:
-            with openai.OpenAI(
-                api_key=key,
-                base_url=self.base_url,
-                timeout=timeout,
-                max_retries=0,
-            ) as client:
-                if requires_structured_output:
-                    result = client.chat.completions.create(
-                        **completion_args,
-                        **output_args,
-                        response_format={"type": "json_object"},
-                    )
-                else:
-                    result = client.chat.completions.create(
-                        **completion_args, **output_args
-                    )
+            if requires_structured_output:
+                result = client.chat.completions.create(
+                    **completion_args,
+                    **output_args,
+                    response_format={"type": "json_object"},
+                )
+            else:
+                result = client.chat.completions.create(
+                    **completion_args, **output_args
+                )
         except openai.APIStatusError as exc:
             status = exc.status_code
             if status in {401, 403}:
@@ -142,13 +160,22 @@ class OpenAIProvider(BaseProvider):
             ) from None
         except openai.APIError:
             raise ProviderError("Provider returned an unexpected API error") from None
+        except json.JSONDecodeError:
+            raise RecoverableProviderError(
+                "Provider returned a malformed response"
+            ) from None
 
         latency_ms = (perf_counter() - start) * 1000
+        if not isinstance(result, ChatCompletion):
+            raise RecoverableProviderError("Provider returned a malformed response")
         if not isinstance(result.choices, list) or not result.choices:
             raise ProviderError("Provider returned no text completion")
         choice = result.choices[0]
         completion_message = getattr(choice, "message", None)
         content = getattr(completion_message, "content", None)
+        finish_reason = getattr(choice, "finish_reason", None)
+        if finish_reason == "content_filter":
+            raise RecoverableProviderError("Provider filtered the response")
         if not isinstance(content, str):
             raise ProviderError("Provider returned no text completion")
         usage = result.usage
@@ -163,7 +190,13 @@ class OpenAIProvider(BaseProvider):
         ):
             raise ProviderError("Provider returned invalid usage")
         metadata: dict[str, object] = {}
-        finish_reason = getattr(choice, "finish_reason", None)
+        if finish_reason == "length" and requires_structured_output:
+            try:
+                json.loads(content)
+            except ValueError:
+                raise ProviderError(
+                    "Provider response was truncated before valid JSON"
+                ) from None
         if isinstance(finish_reason, str) and finish_reason in _FINISH_REASONS:
             metadata["finish_reason"] = finish_reason
         return ProviderResponse(

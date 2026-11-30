@@ -11,6 +11,7 @@ from smartroute import SmartRouter
 from smartroute.config import load_config
 from smartroute.core import router as router_module
 from smartroute.core.schemas import ChatMessage
+from smartroute.exceptions import ConfigurationError
 from smartroute.models import ModelMetadata
 from smartroute.providers.base import (
     AuthenticationProviderError,
@@ -161,14 +162,42 @@ def test_mock_structured_output_is_a_json_object() -> None:
 
 
 @pytest.mark.parametrize("output_format", ["YAML", "XML", "CSV"])
-def test_non_json_structured_output_is_not_silently_changed(output_format: str) -> None:
+def test_explicit_non_json_structured_output_is_refused(output_format: str) -> None:
     provider = ScriptedProvider([response()])
     router = configured_router(provider)
     with pytest.raises(NotImplementedError, match="Only JSON-object"):
         router.completion(
-            [{"role": "user", "content": f"Return the result in {output_format}."}]
+            [{"role": "user", "content": f"Return the result in {output_format}."}],
+            requires_structured_output=True,
         )
     assert not provider.calls
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Return the result in YAML.",
+        "Explain how to use the API for pagination.",
+        "Describe how image compression works.",
+        "How do I run the script at boot on Linux?",
+        "Generate a database schema for a blog.",
+    ],
+)
+def test_inferred_signals_do_not_block_plain_text_execution(prompt: str) -> None:
+    provider = ScriptedProvider([response()])
+    configured_router(provider).completion([{"role": "user", "content": prompt}])
+    assert len(provider.calls) == 1
+    _, _, structured = provider.options[0]
+    assert not structured
+    assert all(m.role != "system" for m in provider.messages[0])
+
+
+def test_inferred_json_request_uses_json_mode() -> None:
+    provider = ScriptedProvider([response()])
+    configured_router(provider).completion(
+        [{"role": "user", "content": "Return the answer as JSON."}]
+    )
+    assert provider.options[0][2]
 
 
 def test_fallback_stops_when_request_deadline_expires(
@@ -182,3 +211,12 @@ def test_fallback_stops_when_request_deadline_expires(
     with pytest.raises(RecoverableProviderError, match="deadline"):
         configured_router(provider).completion([{"role": "user", "content": "Hello"}])
     assert len(provider.calls) == 1
+
+
+def test_models_without_a_provider_adapter_fail_at_construction() -> None:
+    config = load_config(EXAMPLE_CONFIG)
+    config.providers["anthropic"] = config.providers["mock"]
+    config.models[0] = config.models[0].model_copy(update={"provider": "anthropic"})
+    with pytest.raises(ConfigurationError, match="anthropic"):
+        SmartRouter(config)
+    SmartRouter(config, providers={"anthropic": ScriptedProvider([response()])})
