@@ -1,0 +1,45 @@
+# Illustrative future configuration only; loading and validation are not implemented.
+# Never put credentials in this file.
+router:
+  strategy: complexity
+  objective: balanced
+  complexity:
+    mode: heuristic
+    thresholds:
+      simple: 0.35
+      medium: 0.70
+  fallback:
+    enabled: true
+    max_attempts: 2
+  constraints:
+    max_cost_per_request: 0.05
+    max_latency_ms: 10000
+    require_tool_support: false
+
+models:
+  - name: fast
+    provider: openai
+    model: YOUR_CHEAP_MODEL
+    tier: simple
+    enabled: true
+  - name: balanced
+    provider: openai
+    model: YOUR_MID_MODEL
+    tier: medium
+    enabled: true
+  - name: powerful
+    provider: openai
+    model: YOUR_STRONG_MODEL
+    tier: complex
+    enabled: true
+
+providers:
+  openai:
+    api_key_env: OPENAI_API_KEY
+  ollama:
+    base_url: http://localhost:11434/v1
+
+logging:
+  enabled: true
+  backend: sqlite
+  database_path: .smartroute/data.db
