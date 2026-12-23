@@ -12,11 +12,15 @@ smartroute config validate
 smartroute models list
 smartroute models validate
 smartroute analyze "Explain binary search"
-smartroute route --dry-run "Explain binary search"
+smartroute route "Explain binary search"
 smartroute bench run --dataset datasets/sample_prompts.jsonl
 smartroute bench compare --strategies static,complexity --dataset datasets/sample_prompts.jsonl --output comparison.json
 smartroute bench report --input comparison.json --format html
+smartroute bench tiers --dataset datasets/routing_eval.jsonl
 ```
+
+`route` prints a short summary; add `--json` for the full decision. `bench tiers`
+compares predicted complexity with a dataset's difficulty labels.
 
 Commands accept `--config` to select another YAML file. `models validate`
 checks metadata and references offline; it does not check connectivity.
@@ -80,8 +84,8 @@ route additionally accepts `model_override`. The chat endpoint supports only
 `model` (`"auto"` or an explicit configured alias), text `messages` with
 `system`, `user`, or `assistant` roles, and `stream: false`. All other
 generation parameters, tool calls, multimodal content, and streaming are
-rejected. The response includes a single choice; `finish_reason` is unknown
-and token counts may be null. This is a limited OpenAI-compatible subset, not
+rejected. The response includes a single choice; `finish_reason` is `stop` or `length`
+when the provider reports one, otherwise null, and token counts may be null. This is a limited OpenAI-compatible subset, not
 full OpenAI compatibility.
 
 Completion can invoke a paid provider. Request limits and estimated budgets do

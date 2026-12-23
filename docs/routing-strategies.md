@@ -6,10 +6,32 @@ or cannot satisfy a configured latency limit. Unknown latency does not satisfy
 a hard latency limit. Token counts and resulting costs are estimates, not
 guarantees of provider acceptance or spending.
 
-The deterministic analyzer combines normalized reasoning, coding, task,
-context, dependency, and structural signals using configurable weights. Its
-simple and medium thresholds are inclusive upper bounds; context length is
-only one signal and does not by itself establish task difficulty.
+## Complexity scoring
+
+The analyzer matches patterns in the latest user message and gives six signals a
+value from 0 to 1: reasoning, coding, task, context, dependency (constraints), and
+structural (output format). Each value is scaled by its weight divided by the largest
+weight, and the scaled values are combined as:
+
+```text
+score = 1 - (1 - s1) * (1 - s2) * ... * (1 - s6)
+```
+
+Another signal can only raise the score, and a signal that doesn't apply has no
+effect: a math proof is not marked down for containing no code. With the default
+weights, reasoning can reach 1 alone, while coding alone reaches at most 0.45 and
+context alone at most 0.2.
+
+A score up to 0.35 is `simple`, up to 0.70 is `medium`, and above that `complex`. Set
+`router.complexity.weights` and `router.complexity.thresholds` to change this.
+`smartroute bench tiers` compares the result with a dataset's difficulty labels.
+
+Known limits: patterns are English keywords, so a hard question in plain words can
+score too low. Only the latest user message is scored for difficulty, so a short
+follow-up such as "continue" scores as simple whatever came before. Set
+`model_override`, or use the `quality` objective, when you know better.
+
+## Capabilities and selection
 
 Capabilities come from two sources. Flags you pass (`requires_tool_use`,
 `requires_structured_output`, `requires_multimodal`) are hard requirements.

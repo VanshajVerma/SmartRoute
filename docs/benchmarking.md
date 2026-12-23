@@ -44,8 +44,8 @@ Path("smartbench-report.html").write_text(report_html(report), encoding="utf-8")
 ```
 
 The report includes the dataset content hash, model and price snapshot,
-constraints, seed, assumptions, and coverage counts. HTML reports bundle
-Plotly and do not require a CDN. Supply reviewed replay observations separately;
+constraints, seed, assumptions, and coverage counts. HTML reports are
+self-contained and contain no scripts. Supply reviewed replay observations separately;
 the sample dataset does not contain model outcomes.
 Reports include caller-supplied metadata, model names and evaluation settings.
 Do not put prompts, credentials, or other sensitive information in those fields.

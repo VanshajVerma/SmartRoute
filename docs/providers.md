@@ -43,6 +43,10 @@ Set prices to `0` if you only want routing by tier and capability.
 Unknown token counts or costs stay `None` and are never treated as zero. Costs
 come from configured prices and are estimates, not invoices.
 
+If a model spends the whole output cap without writing any text, SmartRoute raises a
+`ProviderError` rather than returning an empty answer. Raise
+`router.constraints.expected_output_tokens` if you see it.
+
 ## Failures, fallback, and timeouts
 
 Authentication errors and invalid requests never trigger fallback. When
@@ -50,7 +54,9 @@ Authentication errors and invalid requests never trigger fallback. When
 timeouts, 5xx, unavailable model) are retried on another eligible model.
 Retries respect provider restrictions, attempt limits, and the estimated cost
 cap. Each attempt gets the time remaining in `router.request_timeout_seconds`,
-but the HTTP client enforces timeouts per I/O operation, so this is not a hard
+capped by `router.fallback.attempt_timeout_seconds` when that is set. Set it if you
+want a fallback after a timeout; otherwise a hung first attempt can use all the time.
+The HTTP client enforces timeouts per I/O operation, so this is not a hard
 wall-clock deadline.
 
 The project's tests mock all providers; they make no live calls.

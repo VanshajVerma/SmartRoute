@@ -19,6 +19,25 @@ estimated cost limit, and latency limit. Unknown latency cannot satisfy a hard
 latency limit. The request timeout is budgeted across attempts, but the
 underlying HTTP client uses per-I/O timeouts rather than a hard wall-clock
 deadline.
+
+`router.fallback.enabled` turns on retries with another model after a temporary
+failure. `max_attempts` counts the first call and defaults to 2. By default the first
+attempt may use the whole `request_timeout_seconds`, so a provider that hangs leaves
+no time for a fallback. Set `attempt_timeout_seconds` to cap each attempt:
+
+```yaml
+router:
+  request_timeout_seconds: 120
+  fallback:
+    enabled: true
+    max_attempts: 2
+    attempt_timeout_seconds: 60
+```
+
+`constraints.expected_output_tokens` is used for cost estimates and is also sent to
+the provider as the output cap. Reasoning models spend it on hidden reasoning too, so
+give them a generous value.
+
 When a cost limit is configured, each attempt reserves its estimated cost
 against the remaining request budget. Actual charges can still exceed that
 estimate because token counts and provider billing may differ.

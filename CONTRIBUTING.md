@@ -20,5 +20,10 @@ use mocks rather than require credentials or paid requests. Update documentation
 when public behavior changes, and use `uv lock` when dependencies change.
 
 Never commit credentials, private prompts, local databases, or `.env` files.
+
+If you change complexity scoring, run
+`uv run smartroute bench tiers -c configs/example.yaml` and include the result in the
+pull request. Change the scorer to follow a general rule, not to fit one prompt.
+
 See the benchmark methodology before reporting savings or quality comparisons:
 simulated costs are estimates and are not measurements of quality or latency.
