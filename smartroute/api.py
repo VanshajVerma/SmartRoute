@@ -27,7 +27,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from smartroute.config import SmartRouteConfig, load_config
 from smartroute.core.router import SmartRouter
-from smartroute.core.schemas import ChatMessage
+from smartroute.core.schemas import ChatMessage, CompletionResponse
 from smartroute.exceptions import (
     ConfigurationError,
     NoEligibleModelError,
@@ -41,6 +41,7 @@ _MAX_MESSAGE_CHARS = 16_384
 _MAX_OUTPUT_TOKENS = 4096
 _MAX_IN_FLIGHT = 32
 _BODY_TIMEOUT_SECONDS = 10
+_FINISH_REASONS = frozenset({"stop", "length"})
 _BUILTIN_EXCEPTION_TYPES = {
     value: name
     for name, value in vars(builtins).items()
@@ -208,6 +209,12 @@ def _messages(messages: list[_InputMessage]) -> list[ChatMessage]:
     ]
 
 
+def _finish_reason(result: CompletionResponse) -> str | None:
+    # Custom adapters control this metadata, so only known values are exposed.
+    reason = result.execution_metadata.get("finish_reason")
+    return reason if isinstance(reason, str) and reason in _FINISH_REASONS else None
+
+
 def create_app(
     *,
     api_key: str,
@@ -342,7 +349,7 @@ def create_app(
                     {
                         "index": 0,
                         "message": {"role": "assistant", "content": result.content},
-                        "finish_reason": None,
+                        "finish_reason": _finish_reason(result),
                     }
                 ],
                 "usage": {

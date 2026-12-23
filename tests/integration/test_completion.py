@@ -9,6 +9,7 @@ import pytest
 
 from smartroute import SmartRouter
 from smartroute.config import load_config
+from smartroute.config.schemas import FallbackSettings
 from smartroute.core import router as router_module
 from smartroute.core.schemas import ChatMessage
 from smartroute.exceptions import ConfigurationError
@@ -220,3 +221,24 @@ def test_models_without_a_provider_adapter_fail_at_construction() -> None:
     with pytest.raises(ConfigurationError, match="anthropic"):
         SmartRouter(config)
     SmartRouter(config, providers={"anthropic": ScriptedProvider([response()])})
+
+
+def test_enabling_fallback_alone_allows_a_second_attempt() -> None:
+    config = load_config(EXAMPLE_CONFIG)
+    config.router.fallback = FallbackSettings(enabled=True)
+    provider = ScriptedProvider([RecoverableProviderError("down"), response()])
+    router = SmartRouter(config, providers={"mock": provider})
+    assert router.completion([{"role": "user", "content": "Hello"}]).content == "done"
+    assert len(provider.calls) == 2
+
+
+def test_attempt_timeout_leaves_time_for_fallback() -> None:
+    provider = ScriptedProvider([RecoverableProviderError("timed out"), response()])
+    router = configured_router(provider)
+    router.config.router.fallback.attempt_timeout_seconds = 5
+    router.completion([{"role": "user", "content": "Hello"}])
+    assert [options[1] for options in provider.options] == [5, 5]
+    router.config.router.fallback.enabled = False
+    provider.outcomes = [response()]
+    router.completion([{"role": "user", "content": "Hello"}])
+    assert provider.options[-1][1] > 5

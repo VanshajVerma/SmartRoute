@@ -447,3 +447,14 @@ def test_content_filter_with_null_content_is_recoverable(
     monkeypatch.setenv("OPENAI_API_KEY", "key")
     with pytest.raises(RecoverableProviderError, match="filtered"):
         OpenAIProvider().completion(model(), MESSAGES, max_output_tokens=1, timeout=1)
+
+
+def test_budget_spent_without_text_is_not_a_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = response_json(content="")
+    data["choices"][0]["finish_reason"] = "length"
+    offline_client(monkeypatch, lambda req: httpx.Response(200, json=data))
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    with pytest.raises(ProviderError, match="expected_output_tokens"):
+        OpenAIProvider().completion(model(), MESSAGES, max_output_tokens=1, timeout=1)

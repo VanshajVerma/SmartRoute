@@ -248,12 +248,12 @@ def test_incomplete_observations_are_never_invented() -> None:
             "quality",
             "latency",
         ]
-        assert "quality, latency" in decision.reason
+        assert "known quality or latency" in decision.reason
     balanced = select_model(analysis(), registry, constraints)
     assert balanced.selected_model == "unknown"
     assert balanced.estimated_latency_ms is None
     assert balanced.decision_metadata["balanced_metrics"] == ["cost"]
-    assert "Missing ranked-model information" in balanced.reason
+    assert "known quality or latency" in balanced.reason
 
 
 def test_analyzed_complexity_controls_default_balanced_tier() -> None:
@@ -309,7 +309,7 @@ def test_balanced_tier_fallback_obeys_hard_constraints() -> None:
     assert decision.selected_model == "middle"
     assert decision.decision_metadata["ranked_models"] == ["middle"]
     assert decision.rejected_candidates[0]["reason"] == "disabled"
-    assert "requested: complex" in decision.reason
+    assert "No complex-tier model was eligible" in decision.reason
 
     registry.set_enabled("high", True)
     constrained = select_model(

@@ -190,6 +190,12 @@ class OpenAIProvider(BaseProvider):
         ):
             raise ProviderError("Provider returned invalid usage")
         metadata: dict[str, object] = {}
+        if finish_reason == "length" and not content.strip():
+            # Reasoning models can spend the whole budget before writing any text.
+            raise ProviderError(
+                "Provider used the entire output budget without returning text; "
+                "raise router.constraints.expected_output_tokens"
+            )
         if finish_reason == "length" and requires_structured_output:
             try:
                 json.loads(content)

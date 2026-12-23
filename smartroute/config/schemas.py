@@ -48,12 +48,19 @@ class ComplexitySettings(BaseModel):
 
 
 class FallbackSettings(BaseModel):
-    """Limits for recoverable provider fallback execution."""
+    """Limits for recoverable provider fallback execution.
+
+    ``max_attempts`` counts the first call. Set ``attempt_timeout_seconds`` so a
+    hung provider cannot use the whole request deadline and prevent a fallback.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool = False
-    max_attempts: int = Field(default=1, ge=1, le=10)
+    max_attempts: int = Field(default=2, ge=1, le=10)
+    attempt_timeout_seconds: float | None = Field(
+        default=None, gt=0, le=600, allow_inf_nan=False
+    )
 
 
 class ValidationSettings(BaseModel):

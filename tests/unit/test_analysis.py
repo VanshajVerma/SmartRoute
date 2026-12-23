@@ -39,8 +39,8 @@ def test_common_task_types(text: str, task_type: str) -> None:
 def test_reasoning_is_detected_even_in_a_short_request() -> None:
     result = request("Prove that the square root of 2 is irrational.")
     assert result.requires_reasoning
-    assert result.signals["reasoning"] == 0.9
-    assert result.complexity_tier == "medium"
+    assert result.signals["reasoning"] == 0.7
+    assert result.complexity_tier == "complex"
 
 
 def test_multistep_reasoning_exceeds_simple_classification() -> None:
@@ -181,7 +181,9 @@ def test_missing_or_invalid_scoring_signals_fail() -> None:
         "dependency": 0.2,
         "structural": 0.2,
     }
-    assert score_complexity(signals, config) == pytest.approx(0.2)
+    scaled = [0.2 * weight / 0.40 for weight in config.weights.values()]
+    expected = 1 - math.prod(1 - value for value in scaled)
+    assert score_complexity(signals, config) == pytest.approx(expected)
     del signals["reasoning"]
     with pytest.raises(ValueError, match="missing signals"):
         score_complexity(signals, config)
@@ -198,7 +200,9 @@ def test_empty_input_and_invalid_context_window() -> None:
         analyze([], ComplexityConfig(), context_window=0)
 
 
-@pytest.mark.parametrize("unit", ["\n", " \n", "-\n", "text ", "a=", "a"])
+@pytest.mark.parametrize(
+    "unit", ["\n", " \n", "-\n", "text ", "a=", "a", "a + 1 ", "how "]
+)
 def test_analysis_is_linear_on_adversarial_text(unit: str) -> None:
     # Shaped like the largest API request: 16 messages of 16 KiB each.
     content = unit * (16_384 // len(unit))
@@ -206,6 +210,37 @@ def test_analysis_is_linear_on_adversarial_text(unit: str) -> None:
     start = time.perf_counter()
     analyze(messages, ComplexityConfig(), context_window=1_000_000)
     assert time.perf_counter() - start < 2
+
+
+def test_equation_pattern_is_linear_on_trailing_whitespace() -> None:
+    messages = [ChatMessage(role="user", content="a+" + " " * 200_000)]
+    start = time.perf_counter()
+    analyze(messages, ComplexityConfig(), context_window=1_000_000)
+    assert time.perf_counter() - start < 2
+
+
+def test_irrelevant_signals_do_not_dilute_the_score() -> None:
+    signals = dict.fromkeys(ComplexityConfig().weights, 0.0)
+    alone = score_complexity({**signals, "reasoning": 0.9}, ComplexityConfig())
+    assert alone == pytest.approx(0.9)
+    more = score_complexity(
+        {**signals, "reasoning": 0.9, "coding": 0.5}, ComplexityConfig()
+    )
+    assert alone < more <= 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Write a haiku about rust on an old car.",
+        "Call Dana at 555-0142.",
+        "Suggest a stretching program for beginners.",
+    ],
+)
+def test_everyday_wording_is_not_mistaken_for_code_or_math(text: str) -> None:
+    result = request(text)
+    assert result.task_type == "general"
+    assert result.complexity_tier == "simple"
 
 
 def test_context_header_limits_analysis_to_the_instruction() -> None:

@@ -30,6 +30,7 @@ class RecordingProvider(BaseProvider):
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.error: Exception | None = None
+        self.finish_reason: object = "stop"
 
     def supports_model(self, model: ModelMetadata) -> bool:
         return model.provider == "mock"
@@ -49,7 +50,11 @@ class RecordingProvider(BaseProvider):
         assert max_output_tokens == 256
         assert 0 < timeout <= 30
         return ProviderResponse(
-            content="mock answer", input_tokens=2, output_tokens=3, latency_ms=1
+            content="mock answer",
+            input_tokens=2,
+            output_tokens=3,
+            latency_ms=1,
+            raw_metadata={"finish_reason": self.finish_reason},
         )
 
 
@@ -95,7 +100,7 @@ def test_endpoints_reuse_router_and_only_chat_calls_provider(
         "role": "assistant",
         "content": "mock answer",
     }
-    assert payload["choices"][0]["finish_reason"] is None
+    assert payload["choices"][0]["finish_reason"] == "stop"
     assert payload["usage"] == {
         "prompt_tokens": 2,
         "completion_tokens": 3,
@@ -469,3 +474,14 @@ def test_lowercase_bearer_scheme_and_validation_config(
     config.router.validation.enabled = True
     with pytest.raises(ValueError, match="validation"):
         create_app(config=config, api_key=KEY)
+
+
+def test_unknown_finish_reasons_are_not_exposed(
+    api: tuple[TestClient, SmartRouter, RecordingProvider],
+) -> None:
+    client, _, provider = api
+    for value in ("private detail", ["stop"], None):
+        provider.finish_reason = value
+        body = {"model": "auto", "messages": MESSAGES}
+        payload = client.post("/v1/chat/completions", headers=HEADERS, json=body)
+        assert payload.json()["choices"][0]["finish_reason"] is None

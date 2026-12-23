@@ -454,5 +454,5 @@ def test_reports_are_offline_escaped_and_exclude_prompts() -> None:
     assert "&lt;/script&gt;" in page
     assert "Simulated cost" in page
     assert "Oracle is an offline reference" in page
-    assert "Plotly.newPlot" in page
-    assert "<script src=" not in page
+    assert "<script" not in page
+    assert "http" not in page

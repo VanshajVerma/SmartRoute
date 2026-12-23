@@ -1,0 +1,60 @@
+{"id": "dev_easy_01", "task_type": "general", "difficulty": "easy", "tags": ["dev"], "prompt": "What is the capital of Australia?"}
+{"id": "holdout_easy_01", "task_type": "general", "difficulty": "easy", "tags": ["holdout"], "prompt": "Hi there! How are you today?"}
+{"id": "dev_easy_02", "task_type": "general", "difficulty": "easy", "tags": ["dev"], "prompt": "Translate 'good morning, how did you sleep?' into Spanish."}
+{"id": "holdout_easy_02", "task_type": "general", "difficulty": "easy", "tags": ["holdout"], "prompt": "Give me three name ideas for a small bakery."}
+{"id": "dev_easy_03", "task_type": "general", "difficulty": "easy", "tags": ["dev"], "prompt": "What does the acronym NASA stand for?"}
+{"id": "holdout_easy_03", "task_type": "summarization", "difficulty": "easy", "tags": ["holdout"], "prompt": "Summarize in one sentence: The clinic will be closed on Monday for maintenance and reopens on Tuesday at 9 am."}
+{"id": "dev_easy_04", "task_type": "classification", "difficulty": "easy", "tags": ["dev"], "prompt": "Is this review positive or negative? 'The soup was cold and the waiter ignored us.'"}
+{"id": "holdout_easy_04", "task_type": "extraction", "difficulty": "easy", "tags": ["holdout"], "prompt": "Extract the phone number from: 'Call Dana at 555-0142 after lunch.'"}
+{"id": "dev_easy_05", "task_type": "general", "difficulty": "easy", "tags": ["dev"], "prompt": "Rewrite this to sound more polite: Send me the file now."}
+{"id": "holdout_easy_05", "task_type": "general", "difficulty": "easy", "tags": ["holdout"], "prompt": "Write a haiku about rust on an old car."}
+{"id": "dev_easy_06", "task_type": "general", "difficulty": "easy", "tags": ["dev"], "prompt": "Fix the grammar: 'She don't like them apples.'"}
+{"id": "holdout_easy_06", "task_type": "general", "difficulty": "easy", "tags": ["holdout"], "prompt": "What year did the Berlin Wall fall?"}
+{"id": "dev_easy_07", "task_type": "classification", "difficulty": "easy", "tags": ["dev"], "prompt": "Label this email as spam or not spam: 'You have won a free cruise, click here!'"}
+{"id": "holdout_easy_07", "task_type": "extraction", "difficulty": "easy", "tags": ["holdout"], "prompt": "List the cities mentioned: 'We flew from Oslo to Rome, then took a train to Naples.'"}
+{"id": "dev_easy_08", "task_type": "general", "difficulty": "easy", "tags": ["dev"], "prompt": "Write a short birthday message for my colleague."}
+{"id": "holdout_easy_08", "task_type": "general", "difficulty": "easy", "tags": ["holdout"], "prompt": "Define the word 'ephemeral'."}
+{"id": "dev_easy_09", "task_type": "summarization", "difficulty": "easy", "tags": ["dev"], "prompt": "Give me a one-line summary of this note: 'Parcel left with neighbour at number 12.'"}
+{"id": "holdout_easy_09", "task_type": "general", "difficulty": "easy", "tags": ["holdout"], "prompt": "Suggest a good stretching program for beginners."}
+{"id": "dev_easy_10", "task_type": "general", "difficulty": "easy", "tags": ["dev"], "prompt": "What is a synonym for 'happy'?"}
+{"id": "holdout_easy_10", "task_type": "general", "difficulty": "easy", "tags": ["holdout"], "prompt": "Convert 'hello world' to uppercase."}
+{"id": "dev_medium_01", "task_type": "coding", "difficulty": "medium", "tags": ["dev"], "prompt": "Write a Python function that validates an email address and returns True or False."}
+{"id": "holdout_medium_01", "task_type": "coding", "difficulty": "medium", "tags": ["holdout"], "prompt": "Write a SQL query that returns the top five customers by total order value in the last 30 days."}
+{"id": "dev_medium_02", "task_type": "coding", "difficulty": "medium", "tags": ["dev"], "prompt": "Convert this JavaScript callback into async/await: fs.readFile('a.txt', (err, data) => { if (err) throw err; console.log(data); });"}
+{"id": "holdout_medium_02", "task_type": "coding", "difficulty": "medium", "tags": ["holdout"], "prompt": "Why does my React component re-render every time the parent updates, and how do I stop it?"}
+{"id": "dev_medium_03", "task_type": "coding", "difficulty": "medium", "tags": ["dev"], "prompt": "Write unit tests for a function that parses ISO 8601 dates."}
+{"id": "holdout_medium_03", "task_type": "math", "difficulty": "medium", "tags": ["holdout"], "prompt": "A car travels 150 km in 2.5 hours, then 90 km in 1.5 hours. What is its average speed for the whole trip?"}
+{"id": "dev_medium_04", "task_type": "math", "difficulty": "medium", "tags": ["dev"], "prompt": "Solve the system: 2x + 3y = 12 and x - y = 1."}
+{"id": "holdout_medium_04", "task_type": "math", "difficulty": "medium", "tags": ["holdout"], "prompt": "If I invest 5000 at 4% annual interest compounded yearly, how much will I have after 6 years?"}
+{"id": "dev_medium_05", "task_type": "reasoning", "difficulty": "medium", "tags": ["dev"], "prompt": "Compare renting and buying a home for someone who expects to move in three years."}
+{"id": "holdout_medium_05", "task_type": "reasoning", "difficulty": "medium", "tags": ["holdout"], "prompt": "Anna is older than Ben, Ben is older than Cara, and Dan is younger than Cara. Who is the second oldest, and why?"}
+{"id": "dev_medium_06", "task_type": "general", "difficulty": "medium", "tags": ["dev"], "prompt": "Explain how HTTPS protects a password sent from a browser to a server."}
+{"id": "holdout_medium_06", "task_type": "general", "difficulty": "medium", "tags": ["holdout"], "prompt": "Write a 400-word blog post introducing composting to apartment residents, with a friendly tone and a clear call to action."}
+{"id": "dev_medium_07", "task_type": "coding", "difficulty": "medium", "tags": ["dev"], "prompt": "Refactor this function to remove the duplicated branches and explain what changed."}
+{"id": "holdout_medium_07", "task_type": "reasoning", "difficulty": "medium", "tags": ["holdout"], "prompt": "Evaluate the pros and cons of a four-day work week for a small customer support team."}
+{"id": "dev_medium_08", "task_type": "coding", "difficulty": "medium", "tags": ["dev"], "prompt": "Write a regular expression that matches hexadecimal colour codes, and explain each part."}
+{"id": "holdout_medium_08", "task_type": "general", "difficulty": "medium", "tags": ["holdout"], "prompt": "Explain why inflation tends to rise when central banks cut interest rates."}
+{"id": "dev_medium_09", "task_type": "coding", "difficulty": "medium", "tags": ["dev"], "prompt": "Write a bash script that deletes log files older than 14 days and prints how much space was freed."}
+{"id": "holdout_medium_09", "task_type": "math", "difficulty": "medium", "tags": ["holdout"], "prompt": "What is the probability of rolling at least one six in four rolls of a fair die?"}
+{"id": "dev_medium_10", "task_type": "reasoning", "difficulty": "medium", "tags": ["dev"], "prompt": "Analyze this sales trend and suggest two likely causes: Jan 120, Feb 118, Mar 87, Apr 85."}
+{"id": "holdout_medium_10", "task_type": "coding", "difficulty": "medium", "tags": ["holdout"], "prompt": "Create a Dockerfile for a Flask app that listens on port 8080."}
+{"id": "dev_hard_01", "task_type": "coding", "difficulty": "hard", "tags": ["dev"], "prompt": "Design a distributed rate limiter that stays correct during network partitions, and explain the consistency trade-offs."}
+{"id": "holdout_hard_01", "task_type": "coding", "difficulty": "hard", "tags": ["holdout"], "prompt": "Implement a lock-free multi-producer multi-consumer queue in C++ and argue why it is linearizable."}
+{"id": "dev_hard_02", "task_type": "math", "difficulty": "hard", "tags": ["dev"], "prompt": "Prove that there are infinitely many primes congruent to 3 modulo 4."}
+{"id": "holdout_hard_02", "task_type": "math", "difficulty": "hard", "tags": ["holdout"], "prompt": "Derive the closed-form solution for ridge regression and show when it is better conditioned than ordinary least squares."}
+{"id": "dev_hard_03", "task_type": "coding", "difficulty": "hard", "tags": ["dev"], "prompt": "Our Go service deadlocks under load about once a day. Here is the worker pool code. Find the race condition, explain the root cause step by step, and propose a fix that does not reduce throughput."}
+{"id": "holdout_hard_03", "task_type": "reasoning", "difficulty": "hard", "tags": ["holdout"], "prompt": "Plan a zero-downtime migration of a 4 TB PostgreSQL database to a sharded cluster, covering rollback, dual writes, and data verification."}
+{"id": "dev_hard_04", "task_type": "coding", "difficulty": "hard", "tags": ["dev"], "prompt": "Design the architecture for a multi-tenant billing system that must be idempotent, auditable, and able to replay events. Compare at least two storage options."}
+{"id": "holdout_hard_04", "task_type": "reasoning", "difficulty": "hard", "tags": ["holdout"], "prompt": "Analyze the trade-offs between eventual and strong consistency for a global inventory system, then recommend an approach and justify it step by step."}
+{"id": "dev_hard_05", "task_type": "math", "difficulty": "hard", "tags": ["dev"], "prompt": "Prove by induction that the sum of the first n cubes equals the square of the sum of the first n integers, then generalize the argument."}
+{"id": "holdout_hard_05", "task_type": "coding", "difficulty": "hard", "tags": ["holdout"], "prompt": "Write a compiler pass that performs common subexpression elimination on SSA form, handle aliasing correctly, and analyze its time complexity."}
+{"id": "dev_hard_06", "task_type": "coding", "difficulty": "hard", "tags": ["dev"], "prompt": "Optimize this dynamic programming algorithm from O(n^3) to O(n^2) and prove the optimization preserves correctness."}
+{"id": "holdout_hard_06", "task_type": "reasoning", "difficulty": "hard", "tags": ["holdout"], "prompt": "Five houses in a row have different colours, owners, drinks, and pets. Given the following 12 constraints, deduce step by step who owns the fish."}
+{"id": "dev_hard_07", "task_type": "math", "difficulty": "hard", "tags": ["dev"], "prompt": "Derive the gradient of the cross-entropy loss with respect to the logits for a softmax layer, step by step, and explain the numerical stability issues."}
+{"id": "holdout_hard_07", "task_type": "coding", "difficulty": "hard", "tags": ["holdout"], "prompt": "Debug why this Kubernetes operator enters an infinite reconcile loop when two controllers update the same resource concurrently, and redesign it to be safe."}
+{"id": "dev_hard_08", "task_type": "reasoning", "difficulty": "hard", "tags": ["dev"], "prompt": "Evaluate whether we should split our monolith into microservices, given a team of 12, strict latency requirements, and a compliance audit in six months. Give a phased plan with risks and trade-offs."}
+{"id": "holdout_hard_08", "task_type": "coding", "difficulty": "hard", "tags": ["holdout"], "prompt": "Implement a B+ tree with concurrent inserts in Rust without unsafe code, and compare its complexity with a skip list."}
+{"id": "dev_hard_09", "task_type": "math", "difficulty": "hard", "tags": ["dev"], "prompt": "Show that every bounded monotone sequence of real numbers converges, starting from the completeness axiom."}
+{"id": "holdout_hard_09", "task_type": "coding", "difficulty": "hard", "tags": ["holdout"], "prompt": "Implement the Raft leader election protocol, including term handling and log matching, and identify the edge cases that could cause split brain."}
+{"id": "dev_hard_10", "task_type": "reasoning", "difficulty": "hard", "tags": ["dev"], "prompt": "Critically evaluate this clinical trial design for confounding, selection bias, and statistical power, and propose a stronger design with justification."}
+{"id": "holdout_hard_10", "task_type": "coding", "difficulty": "hard", "tags": ["holdout"], "prompt": "Design a caching layer that must guarantee read-your-writes across three regions, never serve data older than five seconds, and degrade gracefully when one region fails."}

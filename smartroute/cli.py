@@ -22,7 +22,7 @@ from smartroute.benchmark import (
 from smartroute.config import load_config
 from smartroute.core.analyzer import analyze as analyze_request
 from smartroute.core.router import SmartRouter
-from smartroute.core.schemas import ChatMessage
+from smartroute.core.schemas import ChatMessage, RoutingDecision
 from smartroute.exceptions import ConfigurationError, NoEligibleModelError
 from smartroute.models import ModelRegistry
 
@@ -37,6 +37,7 @@ app.add_typer(bench_app, name="bench")
 _DEFAULT_CONFIG = Path("smartroute.yaml")
 _DEFAULT_DATASET = Path("datasets/sample_prompts.jsonl")
 _DEFAULT_REPORT = Path("smartbench.json")
+_DIFFICULTY = {"easy": "simple", "medium": "medium", "hard": "complex"}
 _TEMPLATE = """\
 # Offline starter configuration. Prices are illustrative, not actual charges.
 router:
@@ -214,12 +215,34 @@ def analyze(
     )
 
 
+def _decision_summary(decision: RoutingDecision) -> str:
+    signals = decision.decision_metadata["signals"]
+    assert isinstance(signals, dict)
+    active = sorted(
+        ((name, value) for name, value in signals.items() if value >= 0.01),
+        key=lambda item: (-item[1], item[0]),
+    )
+    lines = [
+        f"Model       {decision.selected_model} ({decision.selected_provider})",
+        f"Complexity  {decision.complexity_tier} ({decision.complexity_score:.2f})",
+        "Signals     " + ", ".join(f"{name} {value:.2f}" for name, value in active),
+        f"Est. cost   {decision.estimated_cost:.6f}",
+    ]
+    lines += [
+        f"Rejected    {item['model']}: {item['reason']}"
+        for item in decision.rejected_candidates
+    ]
+    return "\n".join([*lines, f"Why         {decision.reason}"])
+
+
 @app.command()
 def route(
     prompt: Annotated[str, typer.Argument(help="Prompt to route.")],
     dry_run: Annotated[
         bool,
-        typer.Option("--dry-run", help="Required: preview without provider calls."),
+        typer.Option(
+            "--dry-run", help="Accepted for clarity; route never calls a provider."
+        ),
     ] = False,
     config: ConfigOption = _DEFAULT_CONFIG,
     model: Annotated[
@@ -229,9 +252,7 @@ def route(
     output: OutputOption = None,
     force: ForceOption = False,
 ) -> None:
-    """Preview a core-router decision. Provider execution is not supported."""
-    if not dry_run:
-        _fail("Only offline routing is supported; pass --dry-run.")
+    """Preview which model a prompt would be sent to, without calling it."""
     if not prompt.strip():
         _fail("Prompt must not be blank.")
     router = _config(config)
@@ -243,6 +264,9 @@ def route(
         _fail("No eligible model. Check model capabilities, constraints, and --model.")
     except (OSError, ValueError, sqlite3.Error):
         _fail("Routing failed. Check the configuration and quality-history database.")
+    if output is None and not json_output:
+        typer.echo(_decision_summary(decision))
+        return
     _emit(
         decision.model_dump(mode="json"),
         compact=json_output,
@@ -367,6 +391,44 @@ def bench_compare(
 ) -> None:
     """Compare strategies on a shared offline dataset; the first is the baseline."""
     _save_benchmark(config, dataset, _strategies(strategies), seed, output, force)
+
+
+@bench_app.command("tiers")
+def bench_tiers(
+    dataset: Annotated[
+        Path, typer.Option("--dataset", help="JSONL dataset with difficulty labels.")
+    ] = Path("datasets/routing_eval.jsonl"),
+    config: ConfigOption = _DEFAULT_CONFIG,
+    tag: Annotated[
+        str | None, typer.Option("--tag", help="Only score prompts with this tag.")
+    ] = None,
+) -> None:
+    """Compare predicted complexity tiers with a dataset's difficulty labels."""
+    router = _config(config)
+    try:
+        items = load_dataset(dataset).items
+    except (ValueError, OSError):
+        _fail(f"Cannot load dataset {dataset}. Check the path and JSONL records.")
+    if tag is not None:
+        items = [item for item in items if tag in item.tags]
+    if not items or any(item.difficulty not in _DIFFICULTY for item in items):
+        _fail("Every scored prompt needs a difficulty of easy, medium, or hard.")
+    tiers = list(_DIFFICULTY.values())
+    counts = {(label, tier): 0 for label in _DIFFICULTY for tier in tiers}
+    window = max(model.context_window for model in router.registry.models)
+    for item in items:
+        analysis = analyze_request(
+            [ChatMessage(role="user", content=item.prompt)],
+            router.config.router.complexity.to_engine_config(),
+            context_window=window,
+        )
+        counts[str(item.difficulty), analysis.complexity_tier] += 1
+    typer.echo("label " + "".join(f"{tier:>9}" for tier in tiers))
+    for label in _DIFFICULTY:
+        row = "".join(f"{counts[label, tier]:>9}" for tier in tiers)
+        typer.echo(f"{label:<6}{row}")
+    matched = sum(counts[label, tier] for label, tier in _DIFFICULTY.items())
+    typer.echo(f"Matched {matched} of {len(items)} labels.")
 
 
 @bench_app.command("report")

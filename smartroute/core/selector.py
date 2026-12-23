@@ -260,31 +260,32 @@ def select_model(
         return (-utilities[model.name], candidate.cost, *tie)
 
     chosen = min(ranked, key=rank)
-    incomplete = ", ".join(missing) if missing else "none"
-    quality = (
-        str(chosen.model.quality) if chosen.model.quality is not None else "unknown"
-    )
-    latency = (
-        str(chosen.model.latency_ms)
-        if chosen.model.latency_ms is not None
-        else "unknown"
-    )
     required_context = max(analysis.input_tokens, analysis.context_tokens)
     required_context += constraints.expected_output_tokens
-    reason = (
-        f"Selected {chosen.model.name} using the {objective} objective from "
-        f"{len(candidates)} eligible model(s); estimated cost is {chosen.cost:.8g}. "
-        f"Estimated context requirement {required_context} fits its "
-        f"{chosen.model.context_window} token window. "
-        f"Observed quality: {quality}; latency (ms): {latency}. "
-        f"Missing ranked-model information: {incomplete}."
+    leading = sorted(
+        (name for name, value in analysis.signals.items() if value >= 0.1),
+        key=lambda name: (-analysis.signals[name], name),
     )
-    if objective == "balanced":
-        reason += (
-            f" Balanced tier: {chosen.model.tier} "
-            f"(requested: {analysis.complexity_tier}); "
-            f"ranking used: {', '.join(active_metrics) or 'no metrics'}."
-        )
+    reason = (
+        f"Request scored {analysis.complexity_tier} "
+        f"({analysis.complexity_score:.2f}; strongest signals: "
+        f"{', '.join(leading[:3]) or 'none'}). "
+        f"Selected {chosen.model.name} ({chosen.model.tier} tier) for the "
+        f"{objective} objective from {len(candidates)} eligible model(s), at an "
+        f"estimated cost of {chosen.cost:.8g}."
+    )
+    if model_override is not None:
+        reason += " The caller required this model."
+    elif objective == "balanced":
+        if chosen.model.tier != analysis.complexity_tier:
+            reason += f" No {analysis.complexity_tier}-tier model was eligible."
+        if len(ranked) > 1:
+            reason += (
+                f" Ranked {len(ranked)} {chosen.model.tier}-tier models on "
+                f"{', '.join(active_metrics) or 'name only'}."
+            )
+    if missing and len(ranked) > 1:
+        reason += f" Not every ranked model has a known {' or '.join(missing)}."
     if quality_history is not None:
         reason += (
             " Task-history scores are evaluator-derived; mixed-method means are "
@@ -302,6 +303,7 @@ def select_model(
         rejected_candidates=rejected,
         decision_metadata={
             "objective": objective,
+            "signals": dict(analysis.signals),
             "model_override": model_override,
             "quality_source": "task_history"
             if quality_history is not None

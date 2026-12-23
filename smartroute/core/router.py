@@ -490,6 +490,9 @@ class SmartRouter:
                 raise RecoverableProviderError(
                     "Request deadline exceeded"
                 ) from last_error
+            attempt_timeout = remaining
+            if fallback.enabled and fallback.attempt_timeout_seconds is not None:
+                attempt_timeout = min(remaining, fallback.attempt_timeout_seconds)
             logger.info(
                 "Provider attempt: model=%s provider=%s attempt=%d",
                 model.name,
@@ -518,7 +521,7 @@ class SmartRouter:
                     model,
                     validated,
                     max_output_tokens=max_output,
-                    timeout=remaining,
+                    timeout=attempt_timeout,
                     requires_structured_output=json_mode
                     and (
                         requires_structured_output

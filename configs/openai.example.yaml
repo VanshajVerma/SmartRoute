@@ -1,34 +1,47 @@
-# Example OpenAI configuration. Before use, verify that the model IDs, context
-# windows, and prices below match your provider's current documentation.
+# Example OpenAI configuration. Model IDs and standard short-context prices were
+# checked against OpenAI's documentation on 2026-12-23; verify them before use.
 # Prices are USD per million tokens and only drive SmartRoute's cost estimates.
 # The API key is read from the environment variable named in api_key_env.
 router:
   objective: balanced
-  request_timeout_seconds: 60
+  request_timeout_seconds: 120
   fallback:
     enabled: true
     max_attempts: 2
+    attempt_timeout_seconds: 60
   constraints:
-    expected_output_tokens: 512
+    # Sent as the output cap. These models also spend it on hidden reasoning, so
+    # a small value can end a request before any text is written.
+    expected_output_tokens: 4096
     allowed_providers: [openai]
 
+# OpenAI charges more above 272K input tokens. Capping context_window there keeps
+# requests within the range where these prices apply.
 models:
   - name: small
     provider: openai
-    model: gpt-4o-mini
+    model: gpt-6-luna
     tier: simple
-    input_price_per_million: 0.15
-    output_price_per_million: 0.60
-    context_window: 128000
-    capabilities: [structured_output, tool_use]
+    input_price_per_million: 0.10
+    output_price_per_million: 0.50
+    context_window: 272000
+    capabilities: [structured_output]
+  - name: medium
+    provider: openai
+    model: gpt-6.1-terra
+    tier: medium
+    input_price_per_million: 1.00
+    output_price_per_million: 5.00
+    context_window: 272000
+    capabilities: [structured_output]
   - name: large
     provider: openai
-    model: gpt-4o
+    model: gpt-6.2-sol
     tier: complex
-    input_price_per_million: 2.50
+    input_price_per_million: 2.00
     output_price_per_million: 10.00
-    context_window: 128000
-    capabilities: [structured_output, tool_use, multimodal]
+    context_window: 272000
+    capabilities: [structured_output]
 
 providers:
   openai:

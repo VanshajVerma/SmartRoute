@@ -32,8 +32,8 @@ def test_published_offline_simulation() -> None:
         (0.0061773, {"fast": 100}),
         (0.123546, {"powerful": 100}),
         (0.0584117, {"balanced": 38, "fast": 28, "powerful": 34}),
-        (0.0069993, {"balanced": 3, "fast": 97}),
-        (0.0069993, {"balanced": 3, "fast": 97}),
+        (0.0222651, {"balanced": 40, "fast": 58, "powerful": 2}),
+        (0.0222651, {"balanced": 40, "fast": 58, "powerful": 2}),
     ]
     for result, (cost, distribution) in zip(report.results, expected, strict=True):
         assert result.metrics.total_simulated_cost == pytest.approx(cost, abs=1e-10)

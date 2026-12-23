@@ -9,6 +9,31 @@
 - Added offline benchmark simulation and replay, with reproducible reports.
 - Added a developer CLI and a local HTTP interface.
 
+### Routing accuracy
+
+- Reworked complexity scoring. Signals that didn't apply to a request used to dilute
+  the score, so almost nothing reached the complex tier and 97 of the 100 sample
+  prompts went to the cheapest model. Signals now accumulate, reasoning is graded,
+  and more reasoning, systems, and math wording is recognized. Default weights changed.
+- Words such as "rust" and "program" in everyday text no longer count as code.
+- Added `datasets/routing_eval.jsonl` and `smartroute bench tiers`.
+- Decision reasons now lead with the complexity tier and its strongest signals.
+
+### Fixes and interface changes
+
+- `router.fallback.enabled: true` now allows a second attempt by default. The previous
+  default of one attempt meant fallback never ran.
+- Added `router.fallback.attempt_timeout_seconds`, so a hung provider can't use up the
+  time needed for a fallback.
+- An empty reply caused by an exhausted output budget is now an error.
+- The HTTP API returns `finish_reason` when it is `stop` or `length`.
+- `smartroute route` no longer needs `--dry-run` and prints a short summary; use
+  `--json` for the full decision.
+- HTML benchmark reports have a summary table and no scripts. Plotly is no longer a
+  dependency.
+- Exported the main types and errors from `smartroute` and added `py.typed`.
+- Updated the OpenAI example to current models.
+
 ### Hardening before release
 
 - Prompts that only mention tools, images, APIs, or XML now execute as text

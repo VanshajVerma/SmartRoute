@@ -1,0 +1,21 @@
+{
+  "version": "1.0.0",
+  "source": "Original prompts and labels authored for SmartRoute",
+  "description": "60 prompts labelled easy, medium, or hard, used to check that complexity tiers separate requests by difficulty. The dev half was used while designing the scorer; the holdout half was scored only after the design was fixed.",
+  "dataset_file": "routing_eval.jsonl",
+  "prompt_count": 60,
+  "task_type_counts": {
+    "general": 17,
+    "summarization": 2,
+    "classification": 2,
+    "extraction": 2,
+    "coding": 19,
+    "math": 9,
+    "reasoning": 9
+  },
+  "limitations": [
+    "Small, English-only, and labelled by the same author who designed the scorer; it is not an independent benchmark.",
+    "Labels are judgements of difficulty, not measured model performance.",
+    "One analyzer bug found in the first holdout run was fixed afterwards, so the holdout half is no longer strictly unseen."
+  ]
+}

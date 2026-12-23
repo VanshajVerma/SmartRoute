@@ -1,4 +1,38 @@
-# Illustrative offline simulation
+# Benchmark results
+
+## Do complexity tiers match prompt difficulty?
+
+[`routing_eval.jsonl`](../datasets/routing_eval.jsonl) has 60 prompts labelled easy,
+medium, or hard, written before the current scorer. The `dev` half was used during
+design. The `holdout` half was scored once the design was fixed.
+
+| Prompts | Previous scorer | Current scorer |
+| --- | ---: | ---: |
+| `dev` (30) | 10 | 30 |
+| `holdout` (30), first run | 10 | 28 |
+| `holdout` (30), now | 10 | 29 |
+
+The previous scorer matched 10 of 30 because it put every easy and medium prompt in
+the simple tier and never reached the complex tier. The first holdout run exposed a
+bug, a phone number read as subtraction, which was then fixed. The last row is
+therefore not a strictly unseen result.
+
+On the 100-prompt [`sample_prompts.jsonl`](../datasets/sample_prompts.jsonl), the
+current scorer matches 33 labels, up from 21. Its labels rank difficulty within each
+task type (finding the smallest number divisible by 12 and 18 is "hard"), so close
+agreement isn't expected, but 12 of its 31 hard prompts still score as simple. Most
+are short logic puzzles or careful extraction with no telltale keywords. That is a
+real limit of keyword rules.
+
+The author of the scorer wrote these prompts and labels. They measure agreement on
+difficulty, not whether the chosen model answers well.
+
+```bash
+smartroute bench tiers --tag holdout --config configs/example.yaml
+smartroute bench tiers --dataset datasets/sample_prompts.jsonl --config configs/example.yaml
+```
+
+## Illustrative cost simulation
 
 These are simulated estimates, **not measured savings, quality, latency, or
 charges**. The sample tasks, model names, and prices are synthetic and are not
@@ -20,8 +54,11 @@ balanced objective and weights, with no historical-quality observations.
 | always_cheap | 0.006177300 | 100 | 0 | 0 |
 | always_strong | 0.123546000 | 0 | 0 | 100 |
 | random | 0.058411700 | 28 | 38 | 34 |
-| complexity | 0.006999300 | 97 | 3 | 0 |
-| advanced | 0.006999300 | 97 | 3 | 0 |
+| complexity | 0.022265100 | 58 | 40 | 2 |
+| advanced | 0.022265100 | 58 | 40 | 2 |
+
+Cost alone can't rank these strategies: always_cheap is always cheapest. The question
+is whether the money goes to the prompts that need it, which needs quality data.
 
 Quality and live latency observations: **zero** for every strategy.
 See [methodology](benchmarking.md) for limitations and replay requirements.

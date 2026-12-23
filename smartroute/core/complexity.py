@@ -1,4 +1,10 @@
-"""Transparent, configurable scoring for normalized request signals."""
+"""Transparent, configurable scoring for normalized request signals.
+
+Each signal is scaled by its weight relative to the heaviest weight, then the
+scaled signals are combined as ``1 - product(1 - scaled)``. Evidence therefore
+accumulates: another signal can only raise the score, and signals that do not
+apply to a request (such as coding for a pure math proof) do not dilute it.
+"""
 
 import math
 from typing import Literal
@@ -16,7 +22,7 @@ SIGNAL_NAMES = (
 
 
 def score_complexity(signals: dict[str, float], config: ComplexityConfig) -> float:
-    """Return the weighted mean of all six signals, validating the inputs."""
+    """Combine all six signals into a score from 0 to 1, validating the inputs."""
     missing_signals = set(SIGNAL_NAMES) - signals.keys()
     missing_weights = set(SIGNAL_NAMES) - config.weights.keys()
     extra_weights = config.weights.keys() - set(SIGNAL_NAMES)
@@ -37,13 +43,12 @@ def score_complexity(signals: dict[str, float], config: ComplexityConfig) -> flo
     total_weight = math.fsum(weights)
     if not math.isfinite(total_weight) or total_weight <= 0:
         raise ValueError("Complexity weights must have a positive finite sum")
-    return min(
-        1.0,
-        math.fsum(
-            value * (weight / total_weight)
-            for value, weight in zip(values, weights, strict=True)
-        ),
+    heaviest = max(weights)
+    remaining = math.prod(
+        1 - value * (weight / heaviest)
+        for value, weight in zip(values, weights, strict=True)
     )
+    return min(1.0, max(0.0, 1 - remaining))
 
 
 def complexity_tier(

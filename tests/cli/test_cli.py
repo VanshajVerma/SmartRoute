@@ -103,7 +103,9 @@ def test_analyze_and_dry_run_match_core() -> None:
         [{"role": "user", "content": prompt}]
     ).model_dump(mode="json")
     result = invoke("route", prompt, "-c", EXAMPLE)
-    assert result.exit_code != 0 and "--dry-run" in result.output
+    assert result.exit_code == 0
+    assert "Model       fast (mock)" in result.output
+    assert "Complexity  simple" in result.output
     result = invoke("route", "--dry-run", prompt, "-c", EXAMPLE, "--model", "absent")
     assert result.exit_code != 0 and "eligible" in result.output
     assert invoke("analyze", " ", "-c", EXAMPLE).exit_code != 0
@@ -313,3 +315,18 @@ def test_symlink_loop_and_database_errors_are_reported(
     config.write_text(yaml.safe_dump(data))
     result = invoke("route", "--dry-run", "test", "-c", config)
     assert result.exit_code != 0 and "quality-history database" in result.output
+
+
+def test_bench_tiers_reports_agreement_and_requires_labels(tmp_path: Path) -> None:
+    evaluation = EXAMPLE.parents[1] / "datasets/routing_eval.jsonl"
+    result = invoke("bench", "tiers", "--dataset", evaluation, "-c", EXAMPLE)
+    assert result.exit_code == 0, result.output
+    assert "Matched 59 of 60 labels." in result.output
+    result = invoke(
+        "bench", "tiers", "--dataset", evaluation, "-c", EXAMPLE, "--tag", "absent"
+    )
+    assert result.exit_code != 0
+    unlabelled = tmp_path / "unlabelled.jsonl"
+    unlabelled.write_text('{"id":"1","prompt":"Hi","task_type":"general"}\n')
+    result = invoke("bench", "tiers", "--dataset", unlabelled, "-c", EXAMPLE)
+    assert result.exit_code != 0 and "difficulty" in result.output

@@ -5,13 +5,14 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Tier = Literal["simple", "medium", "complex"]
+# Relative importance; the heaviest signal can reach a score of 1 on its own.
 DEFAULT_WEIGHTS = {
-    "reasoning": 0.25,
-    "coding": 0.20,
-    "task": 0.20,
-    "context": 0.15,
-    "dependency": 0.10,
-    "structural": 0.10,
+    "reasoning": 0.40,
+    "coding": 0.18,
+    "task": 0.12,
+    "context": 0.08,
+    "dependency": 0.14,
+    "structural": 0.08,
 }
 
 
