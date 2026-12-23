@@ -269,7 +269,8 @@ def select_model(
     reason = (
         f"Request scored {analysis.complexity_tier} "
         f"({analysis.complexity_score:.2f}; strongest signals: "
-        f"{', '.join(leading[:3]) or 'none'}). "
+        f"{', '.join(leading[:3]) or 'none'}"
+        f"{'; follow-up, so earlier messages count' if analysis.follow_up else ''}). "
         f"Selected {chosen.model.name} ({chosen.model.tier} tier) for the "
         f"{objective} objective from {len(candidates)} eligible model(s), at an "
         f"estimated cost of {chosen.cost:.8g}."
@@ -304,6 +305,7 @@ def select_model(
         decision_metadata={
             "objective": objective,
             "signals": dict(analysis.signals),
+            "follow_up": analysis.follow_up,
             "model_override": model_override,
             "quality_source": "task_history"
             if quality_history is not None

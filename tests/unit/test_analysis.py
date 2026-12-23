@@ -248,3 +248,86 @@ def test_context_header_limits_analysis_to_the_instruction() -> None:
     result = analyze([ChatMessage(role="user", content=payload)], ComplexityConfig())
     assert result.task_type == "summarization"
     assert result.signals["reasoning"] == 0
+
+
+PROOF = "Prove that there are infinitely many primes congruent to 3 modulo 4."
+
+
+def conversation(*user_messages: str):
+    messages = []
+    for text in user_messages:
+        messages.append(ChatMessage(role="user", content=text))
+        messages.append(ChatMessage(role="assistant", content="An answer."))
+    return analyze(messages[:-1], ComplexityConfig())
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "continue",
+        "Now fix the second part.",
+        "Why does that hold?",
+        "Are you sure? Check it again.",
+        "What about the case n = 2?",
+        "That is wrong, redo the last step.",
+        "yes please",
+        "add error handling",
+        "Why are there infinitely many of the primes?",
+        "Perfect, now add a stronger bound",
+        "it's still failing",
+        "10k requests per second",
+        "is there a better way?",
+        "translate it into Go",
+    ],
+)
+def test_follow_ups_keep_the_difficulty_of_the_request(text: str) -> None:
+    result = conversation(PROOF, text)
+    assert result.follow_up
+    assert result.complexity_tier == "complex"
+
+
+def test_long_failure_reports_are_follow_ups() -> None:
+    trace = '  File "worker.py", line 10, in run\n' * 10
+    assert conversation(PROOF, "Still failing:\n" + trace).follow_up
+    article = "Here is an article about gardens. " * 20
+    assert not conversation(PROOF, article).follow_up
+
+
+@pytest.mark.parametrize("aside", ["thanks!", "ok", "make it shorter", "yes"])
+def test_follow_ups_look_past_asides(aside: str) -> None:
+    result = conversation(PROOF, aside, "now fix the second part")
+    assert result.complexity_tier == "complex"
+
+
+def test_follow_ups_look_past_other_follow_ups() -> None:
+    assert conversation(PROOF, "continue", "go on").complexity_tier == "complex"
+    # The nearest full request counts, not the hardest one so far.
+    result = conversation(PROOF, "Name three fruits.", "continue")
+    assert result.complexity_tier == "simple"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "What is the capital of France?",
+        "Thanks, that helps!",
+        "Thank you so much",
+        "Great, that makes sense.",
+        "it works now, thanks",
+        "What time is it in Tokyo?",
+        "Also, what's the capital of Spain?",
+        "Cheers mate!",
+        "ok that fixed it, thank you!",
+        "Can dogs eat blueberries?",
+        "Translate it into Spanish.",
+        "Summarize that in one sentence.",
+    ],
+)
+def test_new_or_light_requests_do_not_inherit_difficulty(text: str) -> None:
+    result = conversation(PROOF, text)
+    assert not result.follow_up
+    assert result.complexity_tier == "simple"
+
+
+def test_single_messages_are_never_follow_ups() -> None:
+    assert not request("Now fix the second part.").follow_up

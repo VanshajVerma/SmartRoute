@@ -32,6 +32,14 @@ smartroute bench tiers --tag holdout --config configs/example.yaml
 smartroute bench tiers --dataset datasets/sample_prompts.jsonl --config configs/example.yaml
 ```
 
+## Are follow-up messages recognized?
+
+An independent review wrote 80 multi-turn cases without looking at the rules. On the first
+run, 7 of 50 follow-ups were missed and 14 of 30 standalone messages were wrongly treated
+as follow-ups. The rules were then improved using those cases, which now give 3 and 7.
+Expect real accuracy to be closer to the first run. Most mistakes pick a stronger model
+than needed rather than a weaker one.
+
 ## Illustrative cost simulation
 
 These are simulated estimates, **not measured savings, quality, latency, or
@@ -43,7 +51,7 @@ validated dataset version
 `sha256:b60b154ac1fb3a1be7b97988341ed4ab80eefd21933be110e2e975bd6e1a6cba`
 (not a hash of the raw JSONL file);
 [`example.yaml`](../configs/example.yaml), raw SHA-256
-`beb8478af17d51bd7e1910372e9918729e764a5b2fc11be0642cfb11c5a6d368`;
+`a61d381404a9f3b62aeee754f5833f171b407c4d5726b010d6e65fd604df8b84`;
 100 prompts; seed 42;
 256 estimated output tokens per request; the configuration's default
 constraints and complexity settings. Advanced routing uses the default

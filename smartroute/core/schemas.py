@@ -63,6 +63,7 @@ class RequestAnalysis(BaseModel):
     complexity_score: float = Field(ge=0, le=1, allow_inf_nan=False)
     complexity_tier: Tier
     signals: dict[str, float]
+    follow_up: bool = False
 
 
 class RoutingConstraints(BaseModel):
@@ -122,7 +123,7 @@ class ExecutionAttempt(BaseModel):
     validation_score: float | None = Field(
         default=None, ge=0, le=1, allow_inf_nan=False
     )
-    trigger: Literal["initial", "fallback", "validation"] = "initial"
+    trigger: Literal["initial", "retry", "fallback", "validation"] = "initial"
     model_tier: Tier | None = None
     validation_threshold: float | None = Field(
         default=None, ge=0, le=1, allow_inf_nan=False

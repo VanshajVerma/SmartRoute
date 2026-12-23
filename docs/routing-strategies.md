@@ -26,9 +26,16 @@ A score up to 0.35 is `simple`, up to 0.70 is `medium`, and above that `complex`
 `router.complexity.weights` and `router.complexity.thresholds` to change this.
 `smartroute bench tiers` compares the result with a dataset's difficulty labels.
 
-Known limits: patterns are English keywords, so a hard question in plain words can
-score too low. Only the latest user message is scored for difficulty, so a short
-follow-up such as "continue" scores as simple whatever came before. Set
+In a conversation, the latest user message is scored. A short message (up to 200
+characters) also keeps the difficulty of the request before it, unless it clearly stands
+alone ("What is the capital of France?"), is thanks, or only rewords the last answer. A
+question that shares distinctive words with the last exchange counts as a follow-up. A
+longer message counts as a follow-up only when it opens by reporting a failure. In doubt,
+the rule inherits: that may cost more, but it won't send hard work to a weak model. The decision's `follow_up` metadata shows when this happened.
+
+Known limits: follow-up detection is a heuristic and is sometimes wrong. Patterns are
+English keywords, so a hard question in plain words can
+score too low. Set
 `model_override`, or use the `quality` objective, when you know better.
 
 ## Capabilities and selection
