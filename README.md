@@ -28,8 +28,8 @@ Why         Request scored complex (0.76; strongest signals: reasoning, task). S
 Use it as a Python library, a command-line tool, or a local HTTP API. It works with
 OpenAI, OpenAI-compatible endpoints, Ollama, and your own adapters.
 
-> **Status: v0.1.0, early stage.** The OpenAI and Ollama adapters are tested against
-> mocked responses, not live calls. Costs are estimates from the prices you configure.
+> **Status: v1.0.0, the first release.** The Ollama adapter has been run against live local
+> models. The OpenAI adapter is tested only against simulated responses so far. Costs are estimates from the prices you configure.
 
 ## Quickstart (no API key needed)
 
@@ -46,7 +46,7 @@ To use it in your own project, install it from GitHub. Add the `server` extra if
 want the HTTP API:
 
 ```bash
-uv add "smartroute[server] @ git+https://github.com/VanshajVerma/SmartRoute"
+uv add "smartroute[server] @ git+https://github.com/VanshajVerma/SmartRoute@v1.0.0"
 ```
 
 The quickstart uses [`configs/example.yaml`](configs/example.yaml), which defines three fake

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "smartroute"
-version = "0.1.0"
+version = "1.0.0"
 description = "Send each LLM request to the cheapest model that can handle it, and see why."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "Vanshaj Verma" }]
 keywords = ["llm", "router", "model-routing", "cost-optimization", "openai", "ollama"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
+    "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 1.0.0 (2026-12-23)
 
 - Added explainable routing, model constraints, configurable scoring, and
   optional evaluator-derived quality history and validation escalation.
