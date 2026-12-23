@@ -2,6 +2,7 @@
 
 import math
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 
 from pydantic import BaseModel, Field
 
@@ -15,7 +16,25 @@ class ProviderError(SmartRouteError):
 
 
 class RecoverableProviderError(ProviderError):
-    """A transient or model-availability failure eligible for fallback."""
+    """A transient or model-availability failure eligible for fallback.
+
+    Set ``retryable`` when calling the same model again soon could succeed.
+    ``retry_after`` is the provider's requested wait in seconds, if it gave one.
+    """
+
+    # Class defaults keep subclasses working if they skip this constructor.
+    retryable: bool = False
+    retry_after: float | None = None
+
+    def __init__(
+        self,
+        *args: object,
+        retryable: bool = False,
+        retry_after: float | None = None,
+    ) -> None:
+        super().__init__(*args)
+        self.retryable = retryable
+        self.retry_after = retry_after
 
 
 class AuthenticationProviderError(ProviderError):
@@ -36,6 +55,15 @@ class ProviderResponse(BaseModel):
     raw_metadata: dict[str, object] = Field(default_factory=dict)
 
 
+class StreamChunk(BaseModel):
+    """Part of a streamed reply. Usage and finish reason arrive near the end."""
+
+    content: str = ""
+    finish_reason: str | None = None
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+
+
 class BaseProvider(ABC):
     """Synchronous text completion adapter."""
 
@@ -48,8 +76,41 @@ class BaseProvider(ABC):
         max_output_tokens: int,
         timeout: float,
         requires_structured_output: bool = False,
+        temperature: float | None = None,
     ) -> ProviderResponse:
-        """Execute a text-only completion."""
+        """Execute a text-only completion.
+
+        ``temperature`` is passed only when the caller sets one, so adapters
+        written without the parameter keep working until it is used.
+        """
+
+    def stream(
+        self,
+        model: ModelMetadata,
+        messages: list[ChatMessage],
+        *,
+        max_output_tokens: int,
+        timeout: float,
+        requires_structured_output: bool = False,
+        temperature: float | None = None,
+    ) -> Iterator[StreamChunk]:
+        """Yield a reply in parts. By default, yield the whole reply at once."""
+        extra = {} if temperature is None else {"temperature": temperature}
+        result = self.completion(
+            model,
+            messages,
+            max_output_tokens=max_output_tokens,
+            timeout=timeout,
+            requires_structured_output=requires_structured_output,
+            **extra,
+        )
+        reason = result.raw_metadata.get("finish_reason")
+        yield StreamChunk(
+            content=result.content,
+            finish_reason=reason if isinstance(reason, str) else None,
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+        )
 
     @abstractmethod
     def supports_model(self, model: ModelMetadata) -> bool:

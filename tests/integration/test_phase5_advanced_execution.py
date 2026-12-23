@@ -140,15 +140,18 @@ def test_repeated_failed_validations_do_not_return_success(tmp_path):
     router, provider = setup_router(tmp_path, ["one", "two", "three"])
     router.config.router.validation.enabled = True
     router.config.router.validation.max_attempts = 3
+    scores = {"one": 0.1, "two": 0.3, "three": 0.2}
     with pytest.raises(ValidationFailedError) as error:
-        router.completion(MESSAGES, validator=lambda _: 0.1)
+        router.completion(MESSAGES, validator=scores.__getitem__)
+    assert error.value.content == "two"
+    assert "two" not in str(error.value)
     assert provider.calls == ["fast", "balanced", "powerful"]
     assert len(error.value.attempts) == 3
     record = router.usage_records()[0]
     assert not record.success
     assert record.validation_status == "failed"
     assert record.input_tokens == 36
-    assert all(attempt.validation_score == 0.1 for attempt in record.attempts)
+    assert [a.validation_score for a in record.attempts] == [0.1, 0.3, 0.2]
 
 
 def test_override_and_provider_constraints_remain_hard(tmp_path):
@@ -321,8 +324,9 @@ def test_deadline_after_validation_prevents_another_call(tmp_path, monkeypatch):
     monkeypatch.setattr(
         router_module, "time", SimpleNamespace(monotonic=lambda: next(times))
     )
-    with pytest.raises(RecoverableProviderError, match="deadline"):
+    with pytest.raises(ValidationFailedError, match="deadline") as error:
         router.completion(MESSAGES, validator=lambda _: 0)
+    assert error.value.content == "bad"
     assert provider.calls == ["fast"]
     assert router.usage_records()[0].attempts[0].input_tokens == 12
 
@@ -347,3 +351,16 @@ def test_sqlite_migrates_existing_records(tmp_path):
     assert record.request_id == "old" and record.attempts == []
     assert record.total_estimated_cost is None
     assert SQLiteStorage(path).list_records() == [record]
+
+
+@pytest.mark.parametrize(
+    "failure", [RecoverableProviderError, AuthenticationProviderError]
+)
+def test_rejected_answer_survives_a_failed_escalation(tmp_path, failure):
+    router, _ = setup_router(tmp_path, ["bad", failure("down")])
+    router.config.router.validation.enabled = True
+    with pytest.raises(ValidationFailedError, match="escalation failed") as error:
+        router.completion(MESSAGES, validator=lambda _: 0)
+    assert error.value.content == "bad"
+    assert isinstance(error.value.__cause__, failure)
+    assert len(error.value.attempts) == 2

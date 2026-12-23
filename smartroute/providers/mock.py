@@ -28,6 +28,7 @@ class MockProvider(BaseProvider):
         max_output_tokens: int,
         timeout: float,
         requires_structured_output: bool = False,
+        temperature: float | None = None,
     ) -> ProviderResponse:
         self._validate_request(
             model, messages, max_output_tokens, timeout, requires_structured_output

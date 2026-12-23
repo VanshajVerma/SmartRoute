@@ -34,6 +34,14 @@ router:
     attempt_timeout_seconds: 60
 ```
 
+`router.retry.max_retries` (default 0) calls the *same* model again after a rate limit,
+server error, or failed connection, before any fallback. Waits start at up to half a
+second and double, or follow the provider's `Retry-After`. If a wait would exceed
+`max_delay_seconds` (default 8) or the request deadline, SmartRoute gives up on that
+model straight away. Timeouts aren't retried on the same model, because the first call
+may still be running and billed. Retries count toward `max_total_attempts` and the cost
+limit, but not toward `fallback.max_attempts`.
+
 `constraints.expected_output_tokens` is used for cost estimates and is also sent to
 the provider as the output cap. Reasoning models spend it on hidden reasoning too, so
 give them a generous value.
@@ -69,6 +77,7 @@ unknown latency can leave no eligible models.
 With `logging.enabled: true`, each request (success or failure) is written to
 `logging.database_path` (`~` is expanded; the file is created with owner-only
 permissions and uses SQLite WAL mode). Read records with
-`router.usage_records()`. If a record cannot be written after execution, a
+`router.usage_records()`, or page back from the newest with `limit` and `offset`. Rows
+that can no longer be read are skipped with a warning, so a page may be short. If a record cannot be written after execution, a
 warning naming only the exception type is logged and the response or original
 error is still returned, so a logging problem never discards a paid response.

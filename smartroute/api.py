@@ -3,31 +3,40 @@
 ``create_app`` requires an explicit router or config and a bearer key.
 ``create_app_from_env`` is the Uvicorn factory; it requires SMARTROUTE_CONFIG
 and SMARTROUTE_API_KEY. Bind to loopback unless deployment is secured separately.
-Chat supports text messages, model aliases (or ``auto``), and non-streaming
-responses only. Generation parameters and other OpenAI features are rejected.
+Chat supports text messages, model aliases (or ``auto``), streaming, temperature,
+and an output token limit. Other OpenAI features are rejected.
 Metrics are process-local HTTP counters, not persistent billing information.
 """
 
 import asyncio
 import builtins
 import hmac
+import json
 import logging
 import os
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Literal
 
-from fastapi import FastAPI, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+try:
+    import anyio
+    from fastapi import FastAPI, Request
+    from fastapi.concurrency import run_in_threadpool
+    from fastapi.exceptions import RequestValidationError
+    from fastapi.responses import JSONResponse, StreamingResponse
+except ImportError as exc:
+    raise ImportError(
+        "The HTTP API needs FastAPI and Uvicorn; install smartroute's 'server' extra"
+    ) from exc
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from smartroute.config import SmartRouteConfig, load_config
 from smartroute.core.router import SmartRouter
 from smartroute.core.schemas import ChatMessage, CompletionResponse
+from smartroute.core.streaming import CompletionStream
 from smartroute.exceptions import (
     ConfigurationError,
     NoEligibleModelError,
@@ -188,25 +197,112 @@ class _RouteRequest(_AnalysisRequest):
     model_override: str | None = Field(default=None, min_length=1, max_length=128)
 
 
+class _StreamOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    include_usage: bool = False
+
+
 class _ChatRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     model: str = Field(min_length=1, max_length=128)
     messages: list[_InputMessage] = Field(min_length=1, max_length=_MAX_MESSAGES)
     stream: bool = False
+    stream_options: _StreamOptions | None = None
+    temperature: float | None = Field(default=None, ge=0, le=2, allow_inf_nan=False)
+    max_tokens: int | None = Field(default=None, ge=1)
+    max_completion_tokens: int | None = Field(default=None, ge=1)
 
-    @field_validator("stream")
-    @classmethod
-    def reject_streaming(cls, value: bool) -> bool:
-        if value:
-            raise ValueError("Streaming is not supported")
-        return value
+    @model_validator(mode="after")
+    def validate_options(self) -> "_ChatRequest":
+        if self.max_tokens is not None and self.max_completion_tokens is not None:
+            raise ValueError("Use only one of max_tokens and max_completion_tokens")
+        if self.stream_options is not None and not self.stream:
+            raise ValueError("stream_options requires stream")
+        return self
 
 
 def _messages(messages: list[_InputMessage]) -> list[ChatMessage]:
     return [
         ChatMessage(role=message.role, content=message.content) for message in messages
     ]
+
+
+def _usage(result: CompletionResponse) -> dict[str, int | None]:
+    return {
+        "prompt_tokens": result.usage.input_tokens,
+        "completion_tokens": result.usage.output_tokens,
+        "total_tokens": result.usage.total_tokens,
+    }
+
+
+async def _events(
+    stream: CompletionStream, first: str | None, *, include_usage: bool
+) -> AsyncIterator[str]:
+    """Format a started completion as OpenAI-style server-sent events."""
+    routing = stream.routing
+    base: dict[str, object] = {
+        "id": stream.request_id,
+        "object": "chat.completion.chunk",
+        "created": int(time.time()),
+        "model": routing.selected_model if routing else None,
+    }
+    if include_usage:
+        base["usage"] = None
+
+    def event(delta: dict[str, str], finish_reason: str | None = None) -> str:
+        choice = {"index": 0, "delta": delta, "finish_reason": finish_reason}
+        return f"data: {json.dumps({**base, 'choices': [choice]})}\n\n"
+
+    def failure(message: str) -> str:
+        error = {"code": "provider_error", "message": message}
+        return f"data: {json.dumps({'error': error})}\n\n"
+
+    size = 0
+    part = first
+    try:
+        yield event({"role": "assistant", "content": ""})
+        while part is not None:
+            size += len(part.encode("utf-8"))
+            if size > _MAX_BODY_BYTES:
+                yield failure("The provider response was too large.")
+                return
+            yield event({"content": part})
+            part = await run_in_threadpool(next, stream, None)
+        result = stream.response
+        assert result is not None
+        yield event({}, _finish_reason(result))
+        if include_usage:
+            tail = {**base, "choices": [], "usage": _usage(result)}
+            yield f"data: {json.dumps(tail)}\n\n"
+        yield "data: [DONE]\n\n"
+    except Exception as exc:
+        # The 200 status is already sent, so report the failure in the stream.
+        if not isinstance(exc, ProviderError):
+            _log_unexpected(exc)
+        yield failure("The provider request failed.")
+
+
+class _CompletionStreamingResponse(StreamingResponse):
+    """End the provider request with the response, even if the client disconnects."""
+
+    def __init__(
+        self, stream: CompletionStream, first: str | None, *, include_usage: bool
+    ) -> None:
+        super().__init__(
+            _events(stream, first, include_usage=include_usage),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache"},
+        )
+        self._stream = stream
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await run_in_threadpool(self._stream.close)
 
 
 def _finish_reason(result: CompletionResponse) -> str | None:
@@ -331,15 +427,36 @@ def create_app(
     @app.post("/v1/chat/completions")
     def chat(body: _ChatRequest) -> object:
         def operation() -> object:
+            requested = body.max_completion_tokens or body.max_tokens
+            # Clients may lower the configured output limit but not raise it.
+            limit = min(requested, output_tokens) if requested else None
+            messages = _messages(body.messages)
+            override = None if body.model == "auto" else body.model
+            if body.stream:
+                stream = active_router.stream(
+                    messages,
+                    model_override=override,
+                    max_output_tokens=limit,
+                    temperature=body.temperature,
+                )
+                # Wait for the first text so that failures get a real status code.
+                first = next(stream, None)
+                options = body.stream_options
+                return _CompletionStreamingResponse(
+                    stream,
+                    first,
+                    include_usage=options is not None and options.include_usage,
+                )
             result = active_router.completion(
-                _messages(body.messages),
-                model_override=None if body.model == "auto" else body.model,
+                messages,
+                model_override=override,
+                max_output_tokens=limit,
+                temperature=body.temperature,
             )
             if len(result.content.encode("utf-8")) > _MAX_BODY_BYTES:
                 return _error(
                     502, "provider_error", "The provider response was too large."
                 )
-            usage = result.usage
             return {
                 "id": result.request_id,
                 "object": "chat.completion",
@@ -352,11 +469,7 @@ def create_app(
                         "finish_reason": _finish_reason(result),
                     }
                 ],
-                "usage": {
-                    "prompt_tokens": usage.input_tokens,
-                    "completion_tokens": usage.output_tokens,
-                    "total_tokens": usage.total_tokens,
-                },
+                "usage": _usage(result),
             }
 
         return run(operation)

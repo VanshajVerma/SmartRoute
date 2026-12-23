@@ -5,6 +5,8 @@
 router:
   objective: balanced
   request_timeout_seconds: 120
+  retry:
+    max_retries: 1
   fallback:
     enabled: true
     max_attempts: 2

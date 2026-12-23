@@ -34,7 +34,38 @@ Set prices to `0` if you only want routing by tier and capability.
 - JSON-object mode via `requires_structured_output=True`. If no message
   mentions JSON, SmartRoute adds a system instruction asking for a JSON object
   and includes it in routing estimates. Output is not validated against a schema.
-- Not supported: tool calls, images/audio, and streaming.
+- `max_output_tokens` and `temperature` per request. Some reasoning models reject
+  `temperature`; that surfaces as an `InvalidRequestProviderError`.
+- Not supported: tool calls and images/audio.
+
+## Streaming
+
+```python
+from smartroute import SmartRouter
+
+router = SmartRouter.from_config("configs/example.yaml")
+with router.stream([{"role": "user", "content": "Explain binary search."}]) as stream:
+    for text in stream:
+        print(text, end="")
+print(stream.response.usage)
+```
+
+The request starts at the first read. Retries and fallback apply only until the first
+text arrives; after that, a failure is raised, because a different model can't continue
+the reply. Use `with` or `close()` if you might stop early, so the provider request ends
+and usage is recorded. Validation needs the whole answer and can't be combined with
+streaming.
+
+A custom adapter that only implements `completion()` still works: its reply arrives as
+one part. Override `stream()` to yield `StreamChunk` objects as they arrive.
+
+## Async
+
+`aroute`, `acompletion`, and `astream` run the same code in worker threads, so they don't
+block the event loop. Python's default thread pool limits how many run at once.
+Cancelling `acompletion` stops waiting but doesn't stop a provider call already sent.
+Cancelling or closing a stream while it waits for text returns at once; the request ends
+when that read finishes.
 
 ## Usage and cost
 
@@ -49,9 +80,15 @@ If a model spends the whole output cap without writing any text, SmartRoute rais
 
 ## Failures, fallback, and timeouts
 
+An answer that arrives after the deadline is still returned, with
+`execution_metadata["deadline_exceeded"]` set, since it has already been paid for. If
+validation rejects every answer, `ValidationFailedError.content` holds the
+highest-scoring one so your application can decide what to do.
+
 Authentication errors and invalid requests never trigger fallback. When
 `router.fallback.enabled` is true, only temporary failures (rate limits,
-timeouts, 5xx, unavailable model) are retried on another eligible model.
+timeouts, 5xx, unavailable model, or a filtered, malformed, or interrupted reply) are
+retried on another eligible model.
 Retries respect provider restrictions, attempt limits, and the estimated cost
 cap. Each attempt gets the time remaining in `router.request_timeout_seconds`,
 capped by `router.fallback.attempt_timeout_seconds` when that is set. Set it if you

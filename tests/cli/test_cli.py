@@ -330,3 +330,12 @@ def test_bench_tiers_reports_agreement_and_requires_labels(tmp_path: Path) -> No
     unlabelled.write_text('{"id":"1","prompt":"Hi","task_type":"general"}\n')
     result = invoke("bench", "tiers", "--dataset", unlabelled, "-c", EXAMPLE)
     assert result.exit_code != 0 and "difficulty" in result.output
+
+
+def test_default_datasets_do_not_depend_on_the_working_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert invoke("bench", "tiers", "-c", EXAMPLE).exit_code == 0
+    result = invoke("bench", "run", "-c", EXAMPLE, "-o", tmp_path / "out.json")
+    assert result.exit_code == 0, result.output

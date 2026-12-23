@@ -1,6 +1,6 @@
 """Ollama adapter using its OpenAI-compatible endpoint."""
 
-from smartroute.providers.openai import OpenAIProvider, _OutputTokenArgs
+from smartroute.providers.openai import OpenAIProvider, _CompletionArgs
 
 
 class OllamaProvider(OpenAIProvider):
@@ -14,5 +14,5 @@ class OllamaProvider(OpenAIProvider):
     def _api_key(self) -> str:
         return "ollama"
 
-    def _output_token_args(self, max_output_tokens: int) -> _OutputTokenArgs:
-        return {"max_tokens": max_output_tokens}
+    def _limit_output(self, arguments: _CompletionArgs, max_output_tokens: int) -> None:
+        arguments["max_tokens"] = max_output_tokens

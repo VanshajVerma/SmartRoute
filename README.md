@@ -42,7 +42,14 @@ uv sync --locked
 uv run python examples/quickstart.py
 ```
 
-This uses [`configs/example.yaml`](configs/example.yaml), which defines three fake
+To use it in your own project, install it from GitHub. Add the `server` extra if you
+want the HTTP API:
+
+```bash
+uv add "smartroute[server] @ git+https://github.com/VanshajVerma/SmartRoute"
+```
+
+The quickstart uses [`configs/example.yaml`](configs/example.yaml), which defines three fake
 models backed by a built-in mock provider, so nothing leaves your machine.
 
 ## How routing works
@@ -59,15 +66,16 @@ flowchart LR
 ```
 
 1. **Analyze:** estimate tokens and score reasoning, coding, task, context,
-   constraint, and output-structure signals from 0 to 1.
+   constraint, and output-structure signals from 0 to 1. A short follow-up such as
+   "continue" keeps the difficulty of the request it refers to.
 2. **Filter:** drop models that are disabled, lack a required capability, have too
    small a context window, or break a cost, latency, or provider limit.
 3. **Select:** choose by objective: `balanced`, `cost`, `quality`, or `latency`.
 4. **Execute:** call the provider. You can turn on fallback to another model after a
-   temporary failure, and escalation to a stronger one when your own validator
+   temporary failure, retries of the same model, and escalation to a stronger one when your own validator
    rejects an answer.
 
-Fallback, escalation, request logging, and quality history are all **off by
+Fallback, retries, escalation, request logging, and quality history are all **off by
 default**. Prompts are never stored unless you opt in.
 
 ## Does the scoring work?
@@ -107,7 +115,15 @@ print(decision.selected_model, "-", decision.reason)
 response = router.completion(messages)
 print(response.content)
 print(response.usage.estimated_cost)
+
+# Or read the text as it arrives.
+for text in router.stream(messages):
+    print(text, end="", flush=True)
 ```
+
+In async code, use `await router.acompletion(messages)` or
+`async for text in router.astream(messages)`. See
+[providers and execution](docs/providers.md) for retries, timeouts, and early exit.
 
 ## Use it from the command line
 
@@ -133,7 +149,7 @@ export SMARTROUTE_API_KEY="$(python3 -c 'import secrets; print(secrets.token_url
 uv run uvicorn smartroute.api:create_app_from_env --factory --host 127.0.0.1 --port 8000
 ```
 
-For basic text chat you can point the OpenAI client at it:
+For text chat you can point the OpenAI client at it:
 
 ```py
 import os
@@ -149,8 +165,8 @@ reply = client.chat.completions.create(
 print(reply.model, reply.choices[0].message.content)
 ```
 
-Only `model` and `messages` are supported. Streaming, tools, and settings such as
-`temperature` are rejected. The API is meant for local use; see the
+Streaming, `temperature`, and `max_tokens` work too. Tools, images, and other settings
+are rejected. The API is meant for local use; see the
 [CLI and API guide](docs/interfaces.md) before exposing it to a network.
 
 ## Use real models

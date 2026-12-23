@@ -19,11 +19,20 @@ class NoEligibleModelError(SmartRouteError, ValueError):
 
 
 class ValidationFailedError(SmartRouteError):
-    """A validation threshold was not met and no permitted escalation remains."""
+    """A validation threshold was not met and no permitted escalation remains.
+
+    ``content`` is the highest-scoring rejected answer. It is not part of the
+    error message, so it does not reach logs unless the caller puts it there.
+    """
 
     def __init__(
-        self, message: str, request_id: str, attempts: list["ExecutionAttempt"]
+        self,
+        message: str,
+        request_id: str,
+        attempts: list["ExecutionAttempt"],
+        content: str | None = None,
     ) -> None:
         super().__init__(message)
         self.request_id = request_id
         self.attempts = attempts
+        self.content = content

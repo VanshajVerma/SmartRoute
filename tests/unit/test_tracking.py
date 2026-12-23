@@ -211,3 +211,44 @@ def test_database_is_private_and_home_is_expanded(
     assert storage.path == tmp_path / "logs/requests.db"
     assert storage.path.stat().st_mode & 0o777 == 0o600
     assert storage.path.parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_records_are_paged_and_unreadable_rows_are_skipped(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "paged.db"
+    storage = SQLiteStorage(path)
+    for day in range(1, 6):
+        storage.record(
+            RequestRecord(
+                request_id=f"r{day}",
+                timestamp=datetime(2026, 1, day, tzinfo=UTC),
+                latency_ms=1.0,
+                success=True,
+                fallback_count=0,
+            )
+        )
+
+    def ids(**page: int) -> list[str]:
+        return [record.request_id for record in storage.list_records(**page)]
+
+    assert ids(limit=2) == ["r4", "r5"]
+    assert ids(limit=2, offset=2) == ["r2", "r3"]
+    assert ids(limit=0) == [] and ids(offset=4) == ["r1"]
+    with pytest.raises(ValueError, match="limit"):
+        ids(limit=-1)
+    with pytest.raises(ValueError, match="offset"):
+        ids(offset=None)  # type: ignore[arg-type]
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "UPDATE request_records SET attempts_json = '{' WHERE request_id = 'r2'"
+        )
+        conn.execute(
+            "UPDATE request_records SET timestamp = 'bad' WHERE request_id = 'r3'"
+        )
+        conn.execute(
+            "UPDATE request_records SET timestamp = CAST(x'ff' AS TEXT) "
+            "WHERE request_id = 'r4'"
+        )
+    assert ids() == ["r1", "r5"]
+    assert "Skipped 3" in caplog.text

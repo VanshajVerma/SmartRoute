@@ -18,9 +18,26 @@
 - Words such as "rust" and "program" in everyday text no longer count as code.
 - Added `datasets/routing_eval.jsonl` and `smartroute bench tiers`.
 - Decision reasons now lead with the complexity tier and its strongest signals.
+- A short follow-up ("continue", "now fix the second part") keeps the difficulty of the
+  request it refers to instead of being scored alone.
+
+### Added
+
+- Streaming: `SmartRouter.stream`, `stream: true` over HTTP, and an optional `stream`
+  method for custom adapters.
+- Async methods: `aroute`, `acompletion`, and `astream`.
+- `temperature` and `max_output_tokens` per request, also over HTTP.
+- `router.retry` for retrying the same model after a rate limit or server error.
+- `limit` and `offset` for `usage_records()`.
 
 ### Fixes and interface changes
 
+- An answer that arrives after the deadline is returned and marked instead of discarded.
+- `ValidationFailedError.content` holds the best rejected answer. If escalation fails
+  with a provider error, this error is raised instead of the provider's.
+- One unreadable usage record no longer makes the whole history unreadable.
+- FastAPI and Uvicorn moved to the `server` extra.
+- The bundled datasets ship with the package, so benchmark commands work anywhere.
 - `router.fallback.enabled: true` now allows a second attempt by default. The previous
   default of one attempt meant fallback never ran.
 - Added `router.fallback.attempt_timeout_seconds`, so a hung provider can't use up the

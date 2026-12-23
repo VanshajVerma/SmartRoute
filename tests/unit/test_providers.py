@@ -458,3 +458,131 @@ def test_budget_spent_without_text_is_not_a_success(
     monkeypatch.setenv("OPENAI_API_KEY", "key")
     with pytest.raises(ProviderError, match="expected_output_tokens"):
         OpenAIProvider().completion(model(), MESSAGES, max_output_tokens=1, timeout=1)
+
+
+def sse(*events: dict[str, Any] | str) -> httpx.Response:
+    lines = [e if isinstance(e, str) else json.dumps(e) for e in events]
+    body = "".join(f"data: {line}\n\n" for line in lines)
+    return httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, content=body.encode()
+    )
+
+
+def part(content: str | None = None, reason: str | None = None) -> dict[str, Any]:
+    delta = {} if content is None else {"content": content}
+    return {
+        "id": "x",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "upstream-id",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": reason}],
+    }
+
+
+def read(provider: OpenAIProvider, kind: str = "openai", **options: Any) -> list[Any]:
+    return list(
+        provider.stream(
+            model(kind), MESSAGES, max_output_tokens=9, timeout=1, **options
+        )
+    )
+
+
+@pytest.mark.parametrize("kind", ["openai", "ollama"])
+def test_stream_yields_text_usage_and_finish_reason(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    bodies: list[dict[str, Any]] = []
+    usage = {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content))
+        final = {**part(), "choices": [], "usage": usage}
+        return sse(part("Hel"), part("lo"), part(reason="stop"), final, "[DONE]")
+
+    offline_client(monkeypatch, handler)
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    provider = OpenAIProvider() if kind == "openai" else OllamaProvider()
+    chunks = read(provider, kind, temperature=0.3)
+    assert "".join(c.content for c in chunks) == "Hello"
+    assert chunks[-1].finish_reason == "stop"
+    assert [c.input_tokens for c in chunks if c.input_tokens] == [12]
+    assert bodies[0]["stream"] is True and bodies[0]["temperature"] == 0.3
+    assert bodies[0]["stream_options"] == {"include_usage": True}
+
+
+@pytest.mark.parametrize(
+    ("reply", "error", "match"),
+    [
+        (sse(part("Hel")), RecoverableProviderError, "early"),
+        (sse(part(reason="length")), ProviderError, "expected_output_tokens"),
+        (sse(part(reason="content_filter")), RecoverableProviderError, "filtered"),
+        (sse("{broken"), RecoverableProviderError, "malformed"),
+        (sse('"oops"'), RecoverableProviderError, "malformed"),
+        (sse({"error": {"message": "secret"}}), ProviderError, "unexpected"),
+        (
+            sse({"error": {"message": "secret", "code": "rate_limit_exceeded"}}),
+            RecoverableProviderError,
+            "temporarily",
+        ),
+    ],
+)
+def test_broken_streams_are_classified(
+    monkeypatch: pytest.MonkeyPatch,
+    reply: httpx.Response,
+    error: type[Exception],
+    match: str,
+) -> None:
+    offline_client(monkeypatch, lambda req: reply)
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    with pytest.raises(error, match=match):
+        read(OpenAIProvider())
+
+
+def test_interrupted_stream_is_recoverable(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Broken(httpx.SyncByteStream):
+        def __iter__(self):  # type: ignore[no-untyped-def]
+            yield f"data: {json.dumps(part('Hel'))}\n\n".encode()
+            raise httpx.ReadError("private")
+
+    offline_client(monkeypatch, lambda req: httpx.Response(200, stream=Broken()))
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    with pytest.raises(RecoverableProviderError, match="interrupted"):
+        read(OpenAIProvider())
+
+
+@pytest.mark.parametrize(
+    ("status", "headers", "code", "retryable", "wait"),
+    [
+        (429, {"retry-after": "2"}, None, True, 2.0),
+        (429, {"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}, None, True, None),
+        (429, {"retry-after": "nan"}, None, True, None),
+        (429, {}, "insufficient_quota", False, None),
+        (503, {}, None, True, None),
+        (404, {}, None, False, None),
+    ],
+)
+def test_retry_hints_from_error_responses(
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    headers: dict[str, str],
+    code: str | None,
+    retryable: bool,
+    wait: float | None,
+) -> None:
+    body = {"error": {"message": "secret", "code": code}}
+    offline_client(
+        monkeypatch, lambda req: httpx.Response(status, headers=headers, json=body)
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    with pytest.raises(RecoverableProviderError) as caught:
+        OpenAIProvider().completion(model(), MESSAGES, max_output_tokens=1, timeout=1)
+    assert caught.value.retryable is retryable
+    assert caught.value.retry_after == wait
+
+
+def test_stream_rejects_truncated_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    offline_client(monkeypatch, lambda req: sse(part('{"a": "tr'), part("", "length")))
+    monkeypatch.setenv("OPENAI_API_KEY", "key")
+    with pytest.raises(ProviderError, match="truncated"):
+        read(OpenAIProvider(), requires_structured_output=True)
+    assert read(OpenAIProvider())[-1].finish_reason == "length"

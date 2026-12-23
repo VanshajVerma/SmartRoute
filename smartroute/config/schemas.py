@@ -63,6 +63,15 @@ class FallbackSettings(BaseModel):
     )
 
 
+class RetrySettings(BaseModel):
+    """Opt-in retries of the same model after a rate limit or server error."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_retries: int = Field(default=0, ge=0, le=5)
+    max_delay_seconds: float = Field(default=8, gt=0, le=60, allow_inf_nan=False)
+
+
 class ValidationSettings(BaseModel):
     """Explicit opt-in validation and escalation limits."""
 
@@ -97,6 +106,7 @@ class RouterSettings(BaseModel):
         default_factory=lambda: {"quality": 1.0, "cost": 1.0, "latency": 1.0}
     )
     complexity: ComplexitySettings = Field(default_factory=ComplexitySettings)
+    retry: RetrySettings = Field(default_factory=RetrySettings)
     fallback: FallbackSettings = Field(default_factory=FallbackSettings)
     validation: ValidationSettings = Field(default_factory=ValidationSettings)
     quality_history: QualityHistorySettings = Field(

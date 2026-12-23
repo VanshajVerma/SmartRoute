@@ -18,6 +18,7 @@ from smartroute.providers.base import (
     BaseProvider,
     ProviderResponse,
     RecoverableProviderError,
+    StreamChunk,
 )
 
 CONFIG = Path(__file__).resolve().parents[2] / "configs/example.yaml"
@@ -139,10 +140,11 @@ def test_override_and_policy_cannot_be_bypassed(
 @pytest.mark.parametrize(
     "payload",
     [
-        {"model": "auto", "messages": MESSAGES, "stream": True},
+        {"model": "auto", "messages": MESSAGES, "tools": []},
+        {"model": "auto", "messages": MESSAGES, "stream_options": {}},
         {"model": "auto", "messages": MESSAGES, "stream": 0},
-        {"model": "auto", "messages": MESSAGES, "temperature": 0.5},
-        {"model": "auto", "messages": MESSAGES, "max_tokens": 1},
+        {"model": "auto", "messages": MESSAGES, "temperature": 2.5},
+        {"model": "auto", "messages": MESSAGES, "max_tokens": 0},
         {"model": "auto", "messages": MESSAGES, "tools": []},
         {"model": "auto", "messages": []},
         {"model": "auto", "messages": [{"role": "tool", "content": "x"}]},
@@ -485,3 +487,152 @@ def test_unknown_finish_reasons_are_not_exposed(
         body = {"model": "auto", "messages": MESSAGES}
         payload = client.post("/v1/chat/completions", headers=HEADERS, json=body)
         assert payload.json()["choices"][0]["finish_reason"] is None
+
+
+class StreamingProvider(RecordingProvider):
+    """Record call options and stream two parts, optionally failing between them."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.options: list[dict[str, object]] = []
+        self.break_midway = False
+        self.closed = False
+
+    def completion(self, model, messages, **options):  # type: ignore[no-untyped-def]
+        self.options.append(options)
+        return ProviderResponse(content="whole", latency_ms=1)
+
+    def stream(self, model, messages, **options):  # type: ignore[no-untyped-def]
+        self.options.append(options)
+        try:
+            if self.error:
+                raise self.error
+            yield StreamChunk(content="first ")
+            if self.break_midway:
+                raise RecoverableProviderError("private detail")
+            yield StreamChunk(content="second")
+            yield StreamChunk(finish_reason="stop", input_tokens=2, output_tokens=3)
+        finally:
+            self.closed = True
+
+
+@pytest.fixture
+def streaming() -> tuple[TestClient, StreamingProvider]:
+    provider = StreamingProvider()
+    router = SmartRouter(load_config(CONFIG), providers={"mock": provider})
+    return TestClient(create_app(router=router, api_key=KEY)), provider
+
+
+def chat(client: TestClient, **fields: object):  # type: ignore[no-untyped-def]
+    body = {"model": "auto", "messages": MESSAGES, **fields}
+    return client.post("/v1/chat/completions", headers=HEADERS, json=body)
+
+
+def events(text: str) -> list[object]:
+    lines = [line for line in text.split("\n\n") if line]
+    assert all(line.startswith("data: ") for line in lines)
+    values = [line.removeprefix("data: ") for line in lines]
+    return [v if v == "[DONE]" else json.loads(v) for v in values]
+
+
+def test_streaming_follows_the_openai_event_format(
+    streaming: tuple[TestClient, StreamingProvider],
+) -> None:
+    client, provider = streaming
+    reply = chat(client, stream=True, stream_options={"include_usage": True})
+    assert reply.status_code == 200
+    assert reply.headers["content-type"].startswith("text/event-stream")
+    *chunks, usage, done = events(reply.text)
+    assert done == "[DONE]"
+    assert {c["object"] for c in chunks} == {"chat.completion.chunk"}
+    assert {c["model"] for c in chunks} == {"fast"}
+    assert len({c["id"] for c in chunks}) == 1
+    choices = [c["choices"][0] for c in chunks]
+    assert choices[0]["delta"]["role"] == "assistant"
+    assert "".join(c["delta"].get("content", "") for c in choices) == "first second"
+    assert choices[-1]["finish_reason"] == "stop"
+    assert usage["choices"] == [] and usage["usage"]["total_tokens"] == 5
+    assert provider.closed
+    assert "usage" not in chat(client, stream=True).text
+
+
+def test_streaming_errors_before_and_after_the_first_text(
+    streaming: tuple[TestClient, StreamingProvider],
+) -> None:
+    client, provider = streaming
+    provider.error = RecoverableProviderError("private detail")
+    assert chat(client, stream=True).status_code == 502
+    provider.error = None
+    provider.break_midway = True
+    reply = chat(client, stream=True)
+    assert reply.status_code == 200
+    assert "private detail" not in reply.text and "[DONE]" not in reply.text
+    assert events(reply.text)[-1]["error"]["code"] == "provider_error"
+
+
+def test_oversized_stream_is_cut_off(
+    streaming: tuple[TestClient, StreamingProvider], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, provider = streaming
+    app_limit = len(json.dumps({"model": "auto", "messages": MESSAGES})) + 100
+    monkeypatch.setattr(api_module, "_MAX_BODY_BYTES", app_limit)
+
+    def stream(model, messages, **options):  # type: ignore[no-untyped-def]
+        yield StreamChunk(content="x" * (app_limit + 1))
+
+    monkeypatch.setattr(provider, "stream", stream)
+    assert "too large" in chat(client, stream=True).text
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_generation_options_reach_the_provider(
+    streaming: tuple[TestClient, StreamingProvider], stream: bool
+) -> None:
+    client, provider = streaming
+    chat(client, stream=stream, temperature=0, max_tokens=50)
+    assert provider.options[-1]["temperature"] == 0
+    assert provider.options[-1]["max_output_tokens"] == 50
+    chat(client, stream=stream, max_completion_tokens=9999, temperature=None)
+    assert provider.options[-1]["max_output_tokens"] == 256
+    assert "temperature" not in provider.options[-1]
+    both = chat(client, stream=stream, max_tokens=5, max_completion_tokens=5)
+    assert both.status_code == 422
+
+
+def test_stream_is_closed_when_sending_is_cancelled(
+    streaming: tuple[TestClient, StreamingProvider],
+) -> None:
+    client, provider = streaming
+    body = {"model": "auto", "messages": MESSAGES, "stream": True}
+    sent = [{"type": "http.request", "body": json.dumps(body).encode()}]
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/v1/chat/completions",
+        "raw_path": b"/v1/chat/completions",
+        "query_string": b"",
+        "headers": [
+            (b"authorization", f"Bearer {KEY}".encode()),
+            (b"content-type", b"application/json"),
+        ],
+    }
+
+    async def receive() -> dict[str, object]:
+        if sent:
+            return sent.pop()
+        await asyncio.sleep(0.05)
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, object]) -> None:
+        if message["type"] == "http.response.body":
+            await asyncio.sleep(30)
+
+    async def scenario() -> None:
+        async with asyncio.timeout(5):
+            await client.app(scope, receive, send)
+        assert provider.closed
+
+    asyncio.run(scenario())

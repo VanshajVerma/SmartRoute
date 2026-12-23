@@ -8,9 +8,11 @@ router:
     thresholds:
       simple: 0.35
       medium: 0.70
+  retry:
+    max_retries: 0
   fallback:
     enabled: false
-    max_attempts: 1
+    max_attempts: 2
   constraints:
     expected_output_tokens: 256
 

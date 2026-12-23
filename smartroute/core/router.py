@@ -1,22 +1,25 @@
 """Provider-independent entry point for routing and execution."""
 
+import asyncio
+import inspect
 import json
 import logging
 import math
+import random
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 from uuid import uuid4
 
 from pydantic import TypeAdapter
 
 from smartroute.config import SmartRouteConfig, load_config
-from smartroute.config.schemas import RouterSettings
+from smartroute.config.schemas import RetrySettings, RouterSettings
 from smartroute.core.analyzer import analyze
 from smartroute.core.schemas import (
     ChatMessage,
@@ -28,6 +31,7 @@ from smartroute.core.schemas import (
     Usage,
 )
 from smartroute.core.selector import QualitySummaryLike, select_model
+from smartroute.core.streaming import AsyncCompletionStream, CompletionStream
 from smartroute.exceptions import (
     ConfigurationError,
     NoEligibleModelError,
@@ -36,8 +40,11 @@ from smartroute.exceptions import (
 from smartroute.models.registry import ModelRegistry
 from smartroute.providers.base import (
     BaseProvider,
+    InvalidRequestProviderError,
     ProviderError,
+    ProviderResponse,
     RecoverableProviderError,
+    StreamChunk,
 )
 from smartroute.providers.mock import MockProvider
 from smartroute.providers.ollama import OllamaProvider
@@ -59,13 +66,56 @@ _BUILTIN_PROVIDERS = frozenset({"mock", "openai", "ollama"})
 class _ExecutionState:
     request_id: str
     timestamp: datetime
-    started: float
+    started: float = 0.0
     analysis: RequestAnalysis | None = None
     decision: RoutingDecision | None = None
     messages: list[ChatMessage] | None = None
     attempts: list[ExecutionAttempt] = field(default_factory=list)
     response: CompletionResponse | None = None
     validation_status: str = "not_validated"
+    # Once text has reached the caller, no other model may continue the reply.
+    streamed: bool = False
+    # Time a stream's reader spent between parts; it is not the provider's delay.
+    paused: float = 0.0
+    rejected_score: float = -1.0
+    rejected_content: str | None = None
+
+
+class _CallOptions(TypedDict):
+    max_output_tokens: int
+    timeout: float
+    requires_structured_output: bool
+    temperature: NotRequired[float]
+
+
+def _accepts_temperature(provider: BaseProvider, *, streaming: bool) -> bool:
+    """Whether an adapter, possibly written before the option existed, takes it."""
+    # The inherited stream() passes its options on to completion().
+    overridden = type(provider).stream is not BaseProvider.stream
+    method = provider.stream if streaming and overridden else provider.completion
+    parameters = inspect.signature(method).parameters
+    return "temperature" in parameters or any(
+        p.kind is p.VAR_KEYWORD for p in parameters.values()
+    )
+
+
+def _retry_delay(
+    error: RecoverableProviderError, retries: int, settings: RetrySettings
+) -> float | None:
+    """Seconds to wait before calling the same model again, or None to give up."""
+    if not error.retryable or retries >= settings.max_retries:
+        return None
+    if error.retry_after is not None:
+        # Coming back sooner than asked would only fail again.
+        too_long = error.retry_after > settings.max_delay_seconds
+        return None if too_long else max(0.0, error.retry_after)
+    backoff = min(0.5 * 2.0**retries, settings.max_delay_seconds)
+    return backoff * random.uniform(0.5, 1)
+
+
+def _error_name(error: BaseException) -> str:
+    # Closing a stream early surfaces as GeneratorExit inside the generator.
+    return "StreamClosed" if isinstance(error, GeneratorExit) else type(error).__name__
 
 
 class SmartRouter:
@@ -109,6 +159,7 @@ class SmartRouter:
         requires_structured_output: bool = False,
         requires_multimodal: bool = False,
         model_override: str | None = None,
+        max_output_tokens: int | None = None,
     ) -> RoutingDecision:
         """Return an explainable decision without calling any provider."""
         _, analysis = self._analyze(
@@ -117,7 +168,7 @@ class SmartRouter:
             requires_structured_output=requires_structured_output,
             requires_multimodal=requires_multimodal,
         )
-        policy = RouterSettings.model_validate(self.config.router.model_dump())
+        policy = self._policy(max_output_tokens)
         return self._select(
             analysis,
             self.registry,
@@ -130,6 +181,17 @@ class SmartRouter:
                 requires_multimodal,
             ),
         )
+
+    def _policy(self, max_output_tokens: int | None) -> RouterSettings:
+        """Snapshot the policy so later configuration edits cannot affect a request."""
+        policy = RouterSettings.model_validate(self.config.router.model_dump())
+        if max_output_tokens is not None:
+            if type(max_output_tokens) is not int or max_output_tokens < 1:
+                raise ValueError("max_output_tokens must be a positive integer")
+            policy.constraints = policy.constraints.model_copy(
+                update={"expected_output_tokens": max_output_tokens}
+            )
+        return policy
 
     def _analyze(
         self,
@@ -264,30 +326,176 @@ class SmartRouter:
         requires_structured_output: bool = False,
         requires_multimodal: bool = False,
         model_override: str | None = None,
+        max_output_tokens: int | None = None,
+        temperature: float | None = None,
         validator: Callable[[str], float] | None = None,
     ) -> CompletionResponse:
         """Execute, with optional trusted ``validator(content) -> score``.
 
-        ``usage`` describes the final call; ``aggregate_usage`` covers every
-        attempt and is unknown where any usage is missing. Cost limits reserve
-        estimated costs, not charges; actual spending may exceed estimates.
-        A model override forbids fallback or escalation to a different model.
+        ``max_output_tokens`` replaces ``constraints.expected_output_tokens`` for
+        this request. ``usage`` describes the final call; ``aggregate_usage``
+        covers every attempt and is unknown where any usage is missing. Cost
+        limits reserve estimated costs, not charges; actual spending may exceed
+        estimates. A model override forbids switching to a different model.
+
+        An answer that arrives after the deadline has been paid for, so it is
+        returned with ``execution_metadata["deadline_exceeded"]`` set.
         """
-        state = _ExecutionState(
-            request_id=str(uuid4()),
-            timestamp=datetime.now(timezone.utc),
-            started=time.monotonic(),
+        state = self._new_state()
+        parts = self._execute(
+            state,
+            messages,
+            requires_tool_use=requires_tool_use,
+            requires_structured_output=requires_structured_output,
+            requires_multimodal=requires_multimodal,
+            model_override=model_override,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
+            validator=validator,
+            streaming=False,
         )
+        try:
+            next(parts)
+        except StopIteration as stop:
+            response: CompletionResponse = stop.value
+            return response
+        raise RuntimeError("A whole completion must not yield parts")
+
+    def stream(
+        self,
+        messages: list[ChatMessage] | list[dict[str, str]],
+        *,
+        requires_structured_output: bool = False,
+        model_override: str | None = None,
+        max_output_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> CompletionStream:
+        """Route and execute, yielding text as it arrives.
+
+        Nothing is sent until the first read, which also raises any routing or
+        provider error. Retries and fallback apply only until the first text
+        arrives. Validation needs the whole answer, so it cannot be streamed.
+        """
+        state = self._new_state()
+        parts = self._execute(
+            state,
+            messages,
+            requires_tool_use=False,
+            requires_structured_output=requires_structured_output,
+            requires_multimodal=False,
+            model_override=model_override,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
+            validator=None,
+            streaming=True,
+        )
+        return CompletionStream(parts, state.request_id, lambda: state.decision)
+
+    async def aroute(
+        self,
+        messages: list[ChatMessage] | list[dict[str, str]],
+        *,
+        requires_tool_use: bool = False,
+        requires_structured_output: bool = False,
+        requires_multimodal: bool = False,
+        model_override: str | None = None,
+        max_output_tokens: int | None = None,
+    ) -> RoutingDecision:
+        """Run ``route`` in a worker thread, without blocking the event loop."""
+        return await asyncio.to_thread(
+            self.route,
+            messages,
+            requires_tool_use=requires_tool_use,
+            requires_structured_output=requires_structured_output,
+            requires_multimodal=requires_multimodal,
+            model_override=model_override,
+            max_output_tokens=max_output_tokens,
+        )
+
+    async def acompletion(
+        self,
+        messages: list[ChatMessage] | list[dict[str, str]],
+        *,
+        requires_tool_use: bool = False,
+        requires_structured_output: bool = False,
+        requires_multimodal: bool = False,
+        model_override: str | None = None,
+        max_output_tokens: int | None = None,
+        temperature: float | None = None,
+        validator: Callable[[str], float] | None = None,
+    ) -> CompletionResponse:
+        """Run ``completion`` in a worker thread, without blocking the event loop.
+
+        Cancelling the task stops waiting but does not stop the provider call.
+        The validator is a normal function and runs in the worker thread.
+        """
+        return await asyncio.to_thread(
+            self.completion,
+            messages,
+            requires_tool_use=requires_tool_use,
+            requires_structured_output=requires_structured_output,
+            requires_multimodal=requires_multimodal,
+            model_override=model_override,
+            max_output_tokens=max_output_tokens,
+            temperature=temperature,
+            validator=validator,
+        )
+
+    def astream(
+        self,
+        messages: list[ChatMessage] | list[dict[str, str]],
+        *,
+        requires_structured_output: bool = False,
+        model_override: str | None = None,
+        max_output_tokens: int | None = None,
+        temperature: float | None = None,
+    ) -> AsyncCompletionStream:
+        """Like ``stream``, for ``async for``."""
+        return AsyncCompletionStream(
+            self.stream(
+                messages,
+                requires_structured_output=requires_structured_output,
+                model_override=model_override,
+                max_output_tokens=max_output_tokens,
+                temperature=temperature,
+            )
+        )
+
+    @staticmethod
+    def _new_state() -> _ExecutionState:
+        return _ExecutionState(
+            request_id=str(uuid4()), timestamp=datetime.now(timezone.utc)
+        )
+
+    def _execute(
+        self,
+        state: _ExecutionState,
+        messages: list[ChatMessage] | list[dict[str, str]],
+        *,
+        requires_tool_use: bool,
+        requires_structured_output: bool,
+        requires_multimodal: bool,
+        model_override: str | None,
+        max_output_tokens: int | None,
+        temperature: float | None,
+        validator: Callable[[str], float] | None,
+        streaming: bool,
+    ) -> Generator[str, None, CompletionResponse]:
+        """Run a request and record it. Yields text only when streaming."""
+        state.started = time.monotonic()
         storage = self._get_storage() if self.config.logging.enabled else None
         try:
-            response = self._completion(
+            response = yield from self._completion(
                 state,
                 messages,
                 requires_tool_use=requires_tool_use,
                 requires_structured_output=requires_structured_output,
                 requires_multimodal=requires_multimodal,
                 model_override=model_override,
+                max_output_tokens=max_output_tokens,
+                temperature=temperature,
                 validator=validator,
+                streaming=streaming,
             )
             state.response = response
             return response
@@ -308,11 +516,16 @@ class SmartRouter:
                 self._storage = SQLiteStorage(self.config.logging.database_path)
             return self._storage
 
-    def usage_records(self) -> list[RequestRecord]:
-        """Return persisted request records when tracking is enabled."""
+    def usage_records(
+        self, *, limit: int | None = None, offset: int = 0
+    ) -> list[RequestRecord]:
+        """Return persisted request records when tracking is enabled.
+
+        ``limit`` and ``offset`` page back from the newest record.
+        """
         if not self.config.logging.enabled:
             raise ConfigurationError("Usage tracking is not enabled")
-        return self._get_storage().list_records()
+        return self._get_storage().list_records(limit=limit, offset=offset)
 
     def _record_execution(
         self,
@@ -352,7 +565,7 @@ class SmartRouter:
                 ),
                 success=response is not None,
                 fallback_count=sum(a.trigger == "fallback" for a in state.attempts),
-                error_type=type(error).__name__ if error is not None else None,
+                error_type=_error_name(error) if error is not None else None,
                 prompt=prompt,
                 attempts=state.attempts,
                 total_estimated_cost=(
@@ -384,10 +597,23 @@ class SmartRouter:
         requires_structured_output: bool,
         requires_multimodal: bool,
         model_override: str | None,
+        max_output_tokens: int | None,
+        temperature: float | None,
         validator: Callable[[str], float] | None,
-    ) -> CompletionResponse:
-        policy = RouterSettings.model_validate(self.config.router.model_dump())
+        streaming: bool,
+    ) -> Generator[str, None, CompletionResponse]:
+        policy = self._policy(max_output_tokens)
         validation = policy.validation
+        if temperature is not None and (
+            isinstance(temperature, bool)
+            or not isinstance(temperature, (int, float))
+            or not 0 <= temperature <= 2
+        ):
+            raise ValueError("temperature must be between 0 and 2")
+        if streaming and validation.enabled:
+            raise ConfigurationError(
+                "Validation needs the whole answer and cannot be used with streaming"
+            )
         if validation.enabled and not callable(validator):
             raise ConfigurationError(
                 "Enabled validation requires a trusted validator callback"
@@ -431,7 +657,9 @@ class SmartRouter:
         history = self._history(analysis, policy)
         min_tier = -1
         validation_attempts = 0
-        trigger: Literal["initial", "fallback", "validation"] = "initial"
+        trigger: Literal["initial", "retry", "fallback", "validation"] = "initial"
+        retries = 0
+        repeat: RoutingDecision | None = None
         for _ in range(max_attempts):
             available = ModelRegistry(
                 [
@@ -453,21 +681,26 @@ class SmartRouter:
                     }
                 )
             try:
-                decision = self._select(
-                    analysis,
-                    available,
-                    history=history,
-                    model_override=model_override,
-                    constraints=constraints,
-                    policy=policy,
-                    explicit=(
-                        requires_tool_use,
-                        requires_structured_output,
-                        requires_multimodal,
-                    ),
-                )
+                if repeat is not None:
+                    decision, repeat = repeat, None
+                else:
+                    retries = 0
+                    decision = self._select(
+                        analysis,
+                        available,
+                        history=history,
+                        model_override=model_override,
+                        constraints=constraints,
+                        policy=policy,
+                        explicit=(
+                            requires_tool_use,
+                            requires_structured_output,
+                            requires_multimodal,
+                        ),
+                    )
             except NoEligibleModelError:
                 if last_error is not None:
+                    self._raise_rejected(state, last_error)
                     raise last_error
                 if state.validation_status == "failed":
                     raise self._validation_failure(
@@ -485,11 +718,17 @@ class SmartRouter:
                 raise ConfigurationError(
                     f"Provider {model.provider!r} does not support model {model.name!r}"
                 )
+            if temperature is not None and not _accepts_temperature(
+                provider, streaming=streaming
+            ):
+                raise InvalidRequestProviderError(
+                    f"Provider {model.provider!r} does not support temperature"
+                )
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise RecoverableProviderError(
-                    "Request deadline exceeded"
-                ) from last_error
+                expired = RecoverableProviderError("Request deadline exceeded")
+                self._raise_rejected(state, expired)
+                raise expired from last_error
             attempt_timeout = remaining
             if fallback.enabled and fallback.attempt_timeout_seconds is not None:
                 attempt_timeout = min(remaining, fallback.attempt_timeout_seconds)
@@ -517,17 +756,26 @@ class SmartRouter:
             attempted_identities.add((model.provider, model.model_id))
             returned = False
             try:
-                result = provider.completion(
-                    model,
-                    validated,
-                    max_output_tokens=max_output,
-                    timeout=attempt_timeout,
-                    requires_structured_output=json_mode
+                options: _CallOptions = {
+                    "max_output_tokens": max_output,
+                    "timeout": attempt_timeout,
+                    "requires_structured_output": json_mode
                     and (
                         requires_structured_output
                         or "structured_output" in model.capabilities
                     ),
-                )
+                }
+                if temperature is not None:
+                    options["temperature"] = temperature
+                if streaming:
+                    result = yield from self._read_stream(
+                        state,
+                        provider.stream(model, validated, **options),
+                        deadline=deadline,
+                        first_text_deadline=time.monotonic() + attempt_timeout,
+                    )
+                else:
+                    result = provider.completion(model, validated, **options)
                 returned = True
             except RecoverableProviderError as exc:
                 last_error = exc
@@ -539,16 +787,38 @@ class SmartRouter:
                     model.provider,
                     error_type,
                 )
+                if state.streamed:
+                    raise
+                delay = _retry_delay(exc, retries, policy.retry)
+                budget = policy.constraints.max_cost_per_request
+                if (
+                    delay is not None
+                    and len(attempts) < max_attempts
+                    and (
+                        budget is None
+                        or sum(a.estimated_cost or 0 for a in attempts)
+                        + decision.estimated_cost
+                        <= budget
+                    )
+                    and time.monotonic() + delay < deadline
+                ):
+                    time.sleep(delay)
+                    retries += 1
+                    repeat = decision
+                    trigger = "retry"
+                    continue
                 if (
                     model_override is not None
                     or not fallback.enabled
-                    or len(attempts) >= fallback.max_attempts
+                    or len(attempted) >= fallback.max_attempts
                 ):
+                    self._raise_rejected(state, exc)
                     raise
                 trigger = "fallback"
                 continue
             except ProviderError as exc:
                 attempt.error_type = type(exc).__name__
+                self._raise_rejected(state, exc)
                 raise
             finally:
                 active_error = sys.exception()
@@ -557,7 +827,7 @@ class SmartRouter:
                     and active_error is not None
                     and attempt.error_type is None
                 ):
-                    attempt.error_type = type(active_error).__name__
+                    attempt.error_type = _error_name(active_error)
             attempt.success = True
             attempt.input_tokens = result.input_tokens
             attempt.output_tokens = result.output_tokens
@@ -566,8 +836,7 @@ class SmartRouter:
                 model, result.input_tokens, result.output_tokens
             )
             last_error = None
-            if time.monotonic() >= deadline:
-                raise RecoverableProviderError("Request deadline exceeded")
+            late = time.monotonic() - state.paused >= deadline
             if validation.enabled:
                 validation_attempts += 1
                 state.validation_status = "error"
@@ -587,9 +856,15 @@ class SmartRouter:
                     "passed" if score >= validation.threshold else "failed"
                 )
                 state.validation_status = attempt.validation_status
-                if time.monotonic() >= deadline:
-                    raise RecoverableProviderError("Request deadline exceeded")
                 if score < validation.threshold:
+                    if score > state.rejected_score:
+                        state.rejected_score = float(score)
+                        state.rejected_content = result.content
+                    if late or time.monotonic() >= deadline:
+                        raise self._validation_failure(
+                            state,
+                            "Validation threshold not met; request deadline exceeded",
+                        )
                     if model_override is not None:
                         raise self._validation_failure(
                             state,
@@ -632,9 +907,11 @@ class SmartRouter:
                 execution_metadata={
                     **result.raw_metadata,
                     "provider_latency_ms": result.latency_ms,
+                    **({"deadline_exceeded": True} if late else {}),
                 },
             )
         if last_error is not None:
+            self._raise_rejected(state, last_error)
             raise last_error
         if state.validation_status == "failed":
             raise self._validation_failure(state, "Validation threshold not met")
@@ -644,7 +921,68 @@ class SmartRouter:
     def _validation_failure(
         state: _ExecutionState, message: str
     ) -> ValidationFailedError:
-        return ValidationFailedError(message, state.request_id, list(state.attempts))
+        return ValidationFailedError(
+            message, state.request_id, list(state.attempts), state.rejected_content
+        )
+
+    @classmethod
+    def _raise_rejected(cls, state: _ExecutionState, cause: Exception) -> None:
+        """Keep a paid but rejected answer reachable when escalation then fails."""
+        if state.rejected_content is not None:
+            raise cls._validation_failure(
+                state, "Validation threshold not met and escalation failed"
+            ) from cause
+
+    @staticmethod
+    def _read_stream(
+        state: _ExecutionState,
+        chunks: Iterator[StreamChunk],
+        *,
+        deadline: float,
+        first_text_deadline: float,
+    ) -> Generator[str, None, ProviderResponse]:
+        """Pass text through while collecting the equivalent whole response.
+
+        An attempt that sends no text in time is abandoned so that another model
+        can answer. Text already on its way when the deadline passes is kept.
+        """
+        started = time.monotonic()
+        overdue = False
+        text: list[str] = []
+        inputs: int | None = None
+        outputs: int | None = None
+        reason: str | None = None
+        try:
+            for chunk in chunks:
+                inputs = (
+                    chunk.input_tokens if chunk.input_tokens is not None else inputs
+                )
+                outputs = (
+                    chunk.output_tokens if chunk.output_tokens is not None else outputs
+                )
+                reason = chunk.finish_reason or reason
+                now = time.monotonic()
+                if chunk.content:
+                    if overdue:
+                        raise RecoverableProviderError("Request deadline exceeded")
+                    overdue = now - state.paused >= deadline
+                    text.append(chunk.content)
+                    state.streamed = True
+                    yield chunk.content
+                    state.paused += time.monotonic() - now
+                elif not text and reason is None and now >= first_text_deadline:
+                    raise RecoverableProviderError("Provider sent no text in time")
+        finally:
+            close = getattr(chunks, "close", None)
+            if close is not None:
+                close()
+        return ProviderResponse(
+            content="".join(text),
+            input_tokens=inputs,
+            output_tokens=outputs,
+            latency_ms=(time.monotonic() - started - state.paused) * 1000,
+            raw_metadata={"finish_reason": reason} if reason is not None else {},
+        )
 
     @staticmethod
     def _aggregate_usage(attempts: list[ExecutionAttempt]) -> Usage:

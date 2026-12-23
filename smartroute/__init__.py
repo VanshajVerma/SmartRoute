@@ -10,6 +10,7 @@ from smartroute.core.schemas import (
     RoutingConstraints,
     RoutingDecision,
 )
+from smartroute.core.streaming import AsyncCompletionStream, CompletionStream
 from smartroute.exceptions import (
     ConfigurationError,
     NoEligibleModelError,
@@ -21,14 +22,17 @@ from smartroute.providers.base import (
     ProviderError,
     ProviderResponse,
     RecoverableProviderError,
+    StreamChunk,
 )
 
 __version__ = version("smartroute")
 
 __all__ = [
+    "AsyncCompletionStream",
     "BaseProvider",
     "ChatMessage",
     "CompletionResponse",
+    "CompletionStream",
     "ConfigurationError",
     "NoEligibleModelError",
     "ProviderError",
@@ -39,6 +43,7 @@ __all__ = [
     "SmartRouteConfig",
     "SmartRouteError",
     "SmartRouter",
+    "StreamChunk",
     "ValidationFailedError",
     "__version__",
     "load_config",

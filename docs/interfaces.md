@@ -36,7 +36,8 @@ existing regular file. Run `smartroute COMMAND --help` for options.
 ## Starting the API
 
 The API is intended for local, trusted use. It requires a bearer key and an
-explicit config path; it does not supply either by default. Generate a
+explicit config path, and the `server` extra (see the
+[README](../README.md); a source checkout with `uv sync` already has it). It does not supply either by default. Generate a
 high-entropy key and keep it out of source control and shell history.
 
 ```bash
@@ -82,9 +83,15 @@ Analysis and route requests accept `messages` and optional boolean
 `requires_tool_use`, `requires_structured_output`, and `requires_multimodal`;
 route additionally accepts `model_override`. The chat endpoint supports only
 `model` (`"auto"` or an explicit configured alias), text `messages` with
-`system`, `user`, or `assistant` roles, and `stream: false`. All other
-generation parameters, tool calls, multimodal content, and streaming are
-rejected. The response includes a single choice; `finish_reason` is `stop` or `length`
+`system`, `user`, or `assistant` roles, `temperature`, `max_tokens` or
+`max_completion_tokens`, `stream`, and `stream_options.include_usage`. An output
+limit can lower the configured `expected_output_tokens` but not raise it. All other
+parameters, tool calls, and multimodal content are rejected.
+
+Streams use OpenAI's server-sent event format. A failure before the first text gets a
+normal error status. A later failure is sent as a `data: {"error": ...}` event, and the
+stream ends without `[DONE]`.
+ The response includes a single choice; `finish_reason` is `stop` or `length`
 when the provider reports one, otherwise null, and token counts may be null. This is a limited OpenAI-compatible subset, not
 full OpenAI compatibility.
 

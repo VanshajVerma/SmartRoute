@@ -1,6 +1,7 @@
 """SQLite persistence for request records."""
 
 import json
+import logging
 import sqlite3
 from contextlib import closing
 from datetime import datetime
@@ -8,6 +9,8 @@ from pathlib import Path
 
 from smartroute.tracking._sqlite import connect, initialize, prepare_database
 from smartroute.tracking.usage import RequestRecord, _utc_datetime
+
+logger = logging.getLogger(__name__)
 
 
 class SQLiteStorage:
@@ -87,21 +90,42 @@ class SQLiteStorage:
                 data,
             )
 
-    def list_records(self) -> list[RequestRecord]:
-        """Return all records ordered by timestamp and request ID."""
+    def list_records(
+        self, *, limit: int | None = None, offset: int = 0
+    ) -> list[RequestRecord]:
+        """Return records from oldest to newest, by timestamp and request ID.
+
+        ``limit`` keeps only the newest records and ``offset`` skips that many of
+        the newest first, so large histories can be read in pages. Rows that are
+        no longer valid are skipped and counted in a warning, so a page can be
+        shorter than ``limit`` before the end.
+        """
+        for name, value in (("limit", limit), ("offset", offset)):
+            optional = name == "limit" and value is None
+            if not optional and (type(value) is not int or value < 0):
+                raise ValueError(f"{name} must be a non-negative integer")
         with closing(connect(self.path)) as conn:
             conn.row_factory = sqlite3.Row
+            # A damaged text value must not make every other row unreadable.
+            conn.text_factory = lambda raw: raw.decode("utf-8", "replace")
             rows = conn.execute(
-                "SELECT * FROM request_records ORDER BY timestamp, request_id"
+                "SELECT * FROM request_records "
+                "ORDER BY timestamp DESC, request_id DESC LIMIT ? OFFSET ?",
+                (-1 if limit is None else limit, offset),
             ).fetchall()
         records: list[RequestRecord] = []
-        for row in rows:
+        for row in reversed(rows):
             data = dict(row)
-            data["attempts"] = json.loads(data.pop("attempts_json"))
-            if data["success"] not in (0, 1):
-                raise ValueError("Invalid stored success value")
-            data["success"] = bool(data["success"])
-            records.append(RequestRecord.model_validate(data))
+            try:
+                data["attempts"] = json.loads(data.pop("attempts_json"))
+                data["success"] = bool(data["success"])
+                records.append(RequestRecord.model_validate(data))
+            except (ValueError, TypeError):
+                continue
+        if len(records) < len(rows):
+            logger.warning(
+                "Skipped %d unreadable request record(s)", len(rows) - len(records)
+            )
         return records
 
     def prune_before(self, cutoff: datetime) -> int:

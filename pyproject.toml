@@ -22,11 +22,16 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "fastapi>=0.115,<1",
+    "httpx>=0.28,<1",
     "openai>=1.68,<3",
     "pydantic>=2.10,<3",
     "pyyaml>=6.0,<7",
     "typer>=0.15,<1",
+]
+
+[project.optional-dependencies]
+server = [
+    "fastapi>=0.115,<1",
     "uvicorn>=0.34,<1",
 ]
 
@@ -40,15 +45,19 @@ smartroute = "smartroute.cli:app"
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28,<1",
+    "fastapi>=0.115,<1",
     "mypy>=1.15",
     "pytest>=8.3",
     "ruff>=0.11",
     "types-PyYAML>=6.0",
+    "uvicorn>=0.34,<1",
 ]
 
 [tool.hatch.build.targets.wheel]
 packages = ["smartroute"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"datasets" = "smartroute/data"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -14,7 +14,12 @@ def test_python_examples(tmp_path: Path) -> None:
 
     script = (ROOT / "examples/quickstart.py").read_text(encoding="utf-8")
     snippets = [script]
-    for document in ("README.md", "docs/benchmarking.md", "docs/benchmark-results.md"):
+    for document in (
+        "README.md",
+        "docs/benchmarking.md",
+        "docs/benchmark-results.md",
+        "docs/providers.md",
+    ):
         text = (ROOT / document).read_text(encoding="utf-8")
         snippets.extend(re.findall(r"```python\n(.*?)```", text, re.DOTALL))
 

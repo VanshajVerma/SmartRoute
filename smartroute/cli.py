@@ -35,7 +35,17 @@ app.add_typer(models_app, name="models")
 app.add_typer(bench_app, name="bench")
 
 _DEFAULT_CONFIG = Path("smartroute.yaml")
-_DEFAULT_DATASET = Path("datasets/sample_prompts.jsonl")
+
+
+def _bundled_dataset(name: str) -> Path:
+    """Find a bundled dataset in an installed package or a source checkout."""
+    package = Path(__file__).resolve().parent
+    installed = package / "data" / name
+    return installed if installed.exists() else package.parent / "datasets" / name
+
+
+_DEFAULT_DATASET = _bundled_dataset("sample_prompts.jsonl")
+_EVALUATION_DATASET = _bundled_dataset("routing_eval.jsonl")
 _DEFAULT_REPORT = Path("smartbench.json")
 _DIFFICULTY = {"easy": "simple", "medium": "medium", "hard": "complex"}
 _TEMPLATE = """\
@@ -351,7 +361,10 @@ def _save_benchmark(
 @bench_app.command("run")
 def bench_run(
     dataset: Annotated[
-        Path, typer.Option("--dataset", help="Input JSONL dataset.")
+        Path,
+        typer.Option(
+            "--dataset", help="Input JSONL dataset.", show_default="bundled sample"
+        ),
     ] = _DEFAULT_DATASET,
     config: ConfigOption = _DEFAULT_CONFIG,
     strategy: Annotated[
@@ -380,7 +393,10 @@ def bench_compare(
         ),
     ] = "always_cheap,complexity",
     dataset: Annotated[
-        Path, typer.Option("--dataset", help="Input JSONL dataset.")
+        Path,
+        typer.Option(
+            "--dataset", help="Input JSONL dataset.", show_default="bundled sample"
+        ),
     ] = _DEFAULT_DATASET,
     config: ConfigOption = _DEFAULT_CONFIG,
     seed: Annotated[int, typer.Option("--seed", help="Random seed.")] = 0,
@@ -396,8 +412,13 @@ def bench_compare(
 @bench_app.command("tiers")
 def bench_tiers(
     dataset: Annotated[
-        Path, typer.Option("--dataset", help="JSONL dataset with difficulty labels.")
-    ] = Path("datasets/routing_eval.jsonl"),
+        Path,
+        typer.Option(
+            "--dataset",
+            help="JSONL dataset with difficulty labels.",
+            show_default="bundled evaluation set",
+        ),
+    ] = _EVALUATION_DATASET,
     config: ConfigOption = _DEFAULT_CONFIG,
     tag: Annotated[
         str | None, typer.Option("--tag", help="Only score prompts with this tag.")
